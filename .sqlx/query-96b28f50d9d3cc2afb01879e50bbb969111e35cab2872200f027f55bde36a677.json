@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE cwmp_sessions SET state = $2, expires_at = now() + make_interval(secs => $3) WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "96b28f50d9d3cc2afb01879e50bbb969111e35cab2872200f027f55bde36a677"
+}

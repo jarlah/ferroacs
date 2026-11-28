@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE sub AS (\n                   SELECT id FROM groups WHERE id = $1\n                   UNION SELECT g.id FROM groups g JOIN sub ON g.parent_id = sub.id)\n               SELECT EXISTS (SELECT 1 FROM sub WHERE id = $2) AS \"c!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "c!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2daca4ae1e2685b7a2e1c668f773971ace839b5b4b55143b0d9a0fee4ed0d4fa"
+}

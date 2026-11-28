@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs SET started_count = started_count + 1\n           WHERE id = $1 AND status = 'started' AND (stage_limit IS NULL OR started_count < stage_limit)\n           RETURNING id AS \"id: JobId\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: JobId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "307854e3d329db6ee0418c152bdda291822ac99d4c4b2909e2d6b44938af2be4"
+}

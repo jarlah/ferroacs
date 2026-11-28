@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO download_slots (device_id, expires_at)\n           SELECT $1, now() + make_interval(secs => $3)\n           WHERE (SELECT count(*) FROM download_slots WHERE expires_at > now()) < $2\n           ON CONFLICT (device_id) DO UPDATE SET expires_at = EXCLUDED.expires_at\n           RETURNING device_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "device_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "download_slots",
+            "name": "device_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b70a1064904a2c5250d083447c60a724fc4db01c5fdada8316e8a3af6770b2be"
+}

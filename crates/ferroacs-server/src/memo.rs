@@ -26,10 +26,10 @@ impl UnitTypeMemo {
     ) -> StorageResult<Arc<UnitType>> {
         {
             let map = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some((v, ut)) = map.get(&id) {
-                if *v == version {
-                    return Ok(Arc::clone(ut));
-                }
+            if let Some((v, ut)) = map.get(&id)
+                && *v == version
+            {
+                return Ok(Arc::clone(ut));
             }
         }
         let ut = Arc::new(unit_types::get(pool, id).await?);

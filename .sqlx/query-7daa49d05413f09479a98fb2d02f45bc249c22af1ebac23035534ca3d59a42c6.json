@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO job_device_events (time, job_id, device_id, status) VALUES ($1, $2, $3, 'started')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7daa49d05413f09479a98fb2d02f45bc249c22af1ebac23035534ca3d59a42c6"
+}

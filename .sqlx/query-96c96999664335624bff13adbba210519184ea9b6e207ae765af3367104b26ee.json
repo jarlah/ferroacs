@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET params = params || coalesce((\n               SELECT jsonb_object_agg(e.k, coalesce(params -> e.k, '{\"v\":\"\"}'::jsonb) || e.v)\n               FROM jsonb_each($2) AS e(k, v)), '{}'::jsonb),\n               updated_at = now()\n           WHERE device_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "96c96999664335624bff13adbba210519184ea9b6e207ae765af3367104b26ee"
+}

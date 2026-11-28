@@ -1,0 +1,110 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id: UnitTypeId\", name AS \"name: UnitTypeName\", vendor, description, protocol,\n                  params AS \"params: Json<BTreeMap<ParameterPath, ParamDef>>\",\n                  quirks AS \"quirks: Json<Vec<Quirk>>\",\n                  version_quirks AS \"version_quirks: Json<BTreeMap<String, Vec<Quirk>>>\"\n           FROM unit_types ORDER BY name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: UnitTypeId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "unit_types",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name: UnitTypeName",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "unit_types",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "vendor",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "unit_types",
+            "name": "vendor"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "unit_types",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "protocol",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "unit_types",
+            "name": "protocol"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "params: Json<BTreeMap<ParameterPath, ParamDef>>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "unit_types",
+            "name": "params"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "quirks: Json<Vec<Quirk>>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "unit_types",
+            "name": "quirks"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "version_quirks: Json<BTreeMap<String, Vec<Quirk>>>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "unit_types",
+            "name": "version_quirks"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "149d2fef078392a0574d018ccbeca27c6b970043f8df251df0aabd2980ff35a5"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT cpe_digest_ha1 FROM devices WHERE cpe_username = $1 AND cpe_digest_ha1 IS NOT NULL LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "cpe_digest_ha1",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "cpe_digest_ha1"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "32d343b2a2459fdc67f2226582a24221c1f03e24dacec12744a23beda5390786"
+}

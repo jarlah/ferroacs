@@ -37,10 +37,10 @@ fn xml_response(env: &Envelope, sid: Option<SessionId>) -> Response {
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/xml; charset=utf-8"),
     );
-    if let Some(sid) = sid {
-        if let Ok(v) = HeaderValue::from_str(&format!("{COOKIE}={sid}; Path=/; HttpOnly")) {
-            h.insert(header::SET_COOKIE, v);
-        }
+    if let Some(sid) = sid
+        && let Ok(v) = HeaderValue::from_str(&format!("{COOKIE}={sid}; Path=/; HttpOnly"))
+    {
+        h.insert(header::SET_COOKIE, v);
     }
     resp
 }
@@ -186,7 +186,8 @@ fn fault_response(
 
 async fn drive(state: &AppState, next: Next) -> anyhow::Result<Response> {
     match next {
-        Next::Send(env, stored) => {
+        Next::Send(boxed) => {
+            let (env, stored) = *boxed;
             sessions::update(&state.pool, stored.data.sid(), &stored).await?;
             Ok(xml_response(&env, None))
         }
@@ -493,7 +494,7 @@ async fn on_inform(
         facts,
         phase,
         rpcs: 0,
-        queue: Default::default(),
+        queue: std::collections::VecDeque::default(),
         finish: Finish::default(),
         pending_pii: None,
         pending_key: None,

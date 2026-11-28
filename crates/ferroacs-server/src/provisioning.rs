@@ -456,11 +456,11 @@ pub async fn finalize(
     let id = &p.bundle.device_id;
     let mut history = None;
     let mut tx = state.pool.begin().await?;
-    if let Some(sid) = session {
-        if !sessions::claim_for_finish(&mut tx, sid).await? {
-            tracing::info!(device = %id, "session superseded or expired; discarding its results");
-            return Ok(());
-        }
+    if let Some(sid) = session
+        && !sessions::claim_for_finish(&mut tx, sid).await?
+    {
+        tracing::info!(device = %id, "session superseded or expired; discarding its results");
+        return Ok(());
     }
     let Some(locked) = devices::lock(&mut tx, id).await? else {
         return Ok(());

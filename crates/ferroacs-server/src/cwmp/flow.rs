@@ -9,7 +9,7 @@ use ferroacs_cwmp::session::{AcsRequest, AcsTurn, CpeResponse, Finished, Session
 use ferroacs_model::device::{FileKind, ProvisioningMode};
 use ferroacs_model::ids::{DeviceId, JobId};
 use ferroacs_model::job::{DeviceJobStatus, Expectation, JobKind};
-use ferroacs_model::param::{ObjectPath, ParamType, PathRef};
+use ferroacs_model::param::{ObjectPath, PathRef};
 use ferroacs_model::provision::{Action, ReadPlan};
 use ferroacs_model::schema::{ParamDef, ParamFlags};
 use ferroacs_storage::devices::Bundle;
@@ -66,7 +66,7 @@ impl Data {
 /// What the HTTP layer must do.
 pub enum Next {
     /// Send this envelope and store the session.
-    Send(Envelope, Stored<Data>),
+    Send(Box<(Envelope, Stored<Data>)>),
     /// Respond 204 and forget the session (already finalized).
     Done,
 }
@@ -88,7 +88,7 @@ async fn prepared(state: &AppState, data: &mut Data) -> anyhow::Result<Option<Pr
 fn send(s: Session<AcsTurn, Data>, req: AcsRequest) -> Next {
     let (mut s, env) = s.send(req);
     s.data.rpcs += 1;
-    Next::Send(env, s.store())
+    Next::Send(Box::new((env, s.store())))
 }
 
 async fn finish(
@@ -253,7 +253,7 @@ async fn run_decision(
         .context("provisioning decision")?;
     let d = planned.decision;
     let data = &mut s.data;
-    data.finish.outcome = d.outcome.as_str().to_owned();
+    d.outcome.as_str().clone_into(&mut data.finish.outcome);
     data.finish.clear_pending_action |= d.clear_pending_action;
     data.finish.samples = provisioning::always_read_samples(&p, &planned.params);
     data.finish.no_job_ran = planned.job.is_none();
@@ -305,12 +305,12 @@ fn on_action_result(data: &mut Data, action: &Action, r: CpeResponse) {
                 data.finish.applied_key = Some(k);
             }
             data.finish.verified |= data.pending_verified;
-            if data.job_ok_on_success {
-                if let Some((id, JobKind::Config)) = data.job {
-                    data.finish
-                        .job_results
-                        .push((id, DeviceJobStatus::CompletedOk, None));
-                }
+            if data.job_ok_on_success
+                && let Some((id, JobKind::Config)) = data.job
+            {
+                data.finish
+                    .job_results
+                    .push((id, DeviceJobStatus::CompletedOk, None));
             }
         }
         (Action::Download { .. }, CpeResponse::Download { status }) => {
@@ -327,7 +327,7 @@ fn on_action_result(data: &mut Data, action: &Action, r: CpeResponse) {
                 .collect();
             let mut msg = format!("fault {}: {}", f.code, f.string);
             if !detail.is_empty() {
-                msg.push_str(&format!(" [{}]", detail.join("; ")));
+                msg = format!("{msg} [{}]", detail.join("; "));
             }
             fail(data, msg);
         }
@@ -389,6 +389,3 @@ async fn next_action(
     s.data.phase = Phase::Executing { action };
     Ok(send(s, req))
 }
-
-/// Unused-type guard so `ParamType` stays imported for schema discovery.
-const _: ParamType = ParamType::String;

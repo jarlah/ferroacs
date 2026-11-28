@@ -29,6 +29,25 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// Serves on an existing pool (used by integration tests).
+pub async fn serve_with_pool(
+    pool: sqlx::PgPool,
+    config: Config,
+    listener: tokio::net::TcpListener,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
+    let node_id = config
+        .node_id
+        .clone()
+        .unwrap_or_else(|| format!("node-{}", uuid::Uuid::new_v4().simple()));
+    let state = AppState::new(pool, config, node_id);
+    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await?;
+    Ok(())
+}
+
 /// Connects to the database, migrates, and serves until `shutdown` resolves.
 pub async fn serve(
     config: Config,

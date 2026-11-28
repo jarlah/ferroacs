@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id: ProfileId\", unit_type_id AS \"unit_type_id: UnitTypeId\", name AS \"name: ProfileName\",\n                  params AS \"params: Json<Values>\", service_window AS \"service_window: Json<ServiceWindowPolicy>\",\n                  firmware_file_id AS \"firmware_file_id: FileId\", rules\n           FROM profiles WHERE unit_type_id = $1 ORDER BY name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: ProfileId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "profiles",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "unit_type_id: UnitTypeId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "profiles",
+            "name": "unit_type_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name: ProfileName",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "profiles",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "params: Json<Values>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "profiles",
+            "name": "params"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "service_window: Json<ServiceWindowPolicy>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "profiles",
+            "name": "service_window"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "firmware_file_id: FileId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "profiles",
+            "name": "firmware_file_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "rules",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "profiles",
+            "name": "rules"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "cf9509af4107317726519d5e1ff46ed2868b12163e0f77b0f1e77ca7e44e57a7"
+}

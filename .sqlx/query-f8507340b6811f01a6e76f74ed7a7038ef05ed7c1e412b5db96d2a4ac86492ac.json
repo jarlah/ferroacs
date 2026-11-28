@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET cpe_username = $2, cpe_digest_ha1 = $3, cr_username = $4, cr_password = $5, updated_at = now()\n         WHERE device_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f8507340b6811f01a6e76f74ed7a7038ef05ed7c1e412b5db96d2a4ac86492ac"
+}

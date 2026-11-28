@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs SET completed_ok = completed_ok + $2, confirmed_failed = confirmed_failed + $3,\n                unconfirmed_failed = unconfirmed_failed + $4 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "efbb421bae502cf100ece8eacc5b7c4190f2038f06d2efa454a33ae48ea0ac3f"
+}

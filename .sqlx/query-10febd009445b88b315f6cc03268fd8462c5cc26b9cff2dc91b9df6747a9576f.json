@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO param_samples (time, device_id, unit_type_id, path, value)\n         SELECT $1, $2, $3, p, v FROM unnest($4::text[], $5::float8[]) AS t(p, v)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Text",
+        "Int8",
+        "TextArray",
+        "Float8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "10febd009445b88b315f6cc03268fd8462c5cc26b9cff2dc91b9df6747a9576f"
+}
