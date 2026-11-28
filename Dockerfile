@@ -24,7 +24,7 @@ RUN cargo chef cook --release --recipe-path recipe.json \
       --package ferroacs-server --package ferroacs-cli --package ferroacs-sim \
  && CARGO_TARGET_DIR=target/front cargo chef cook --profile wasm-release \
       --target wasm32-unknown-unknown --recipe-path recipe.json \
-      --package ferroacs-ui --lib --no-default-features --features hydrate
+      --package ferroacs-ui --no-default-features --features hydrate
 COPY . .
 # Queries are checked against the committed .sqlx metadata; no database at build time.
 RUN cargo leptos build --release \
