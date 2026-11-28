@@ -240,7 +240,7 @@ mod tests {
         assert!("".parse::<ParamFlags>().is_err());
         // I is silently accepted (backwards compatible) and duplicates are fine.
         assert_eq!("RRI".parse::<ParamFlags>().unwrap().to_string(), "R");
-        assert_eq!("WRSDC".parse::<ParamFlags>().is_err(), true);
+        assert!("WRSDC".parse::<ParamFlags>().is_err());
         assert_eq!("WRS".parse::<ParamFlags>().unwrap().to_string(), "RWS");
     }
 

@@ -133,12 +133,11 @@ impl FromStr for TimeWindow {
         };
         let s = raw.trim().to_ascii_lowercase();
         let (days, times) = s.split_once(':').ok_or_else(err)?;
-        let (d1, d2) = match days.split_once('-') {
-            Some((a, b)) => (parse_day(a).ok_or_else(err)?, parse_day(b).ok_or_else(err)?),
-            None => {
-                let d = parse_day(days).ok_or_else(err)?;
-                (d, d)
-            }
+        let (d1, d2) = if let Some((a, b)) = days.split_once('-') {
+            (parse_day(a).ok_or_else(err)?, parse_day(b).ok_or_else(err)?)
+        } else {
+            let d = parse_day(days).ok_or_else(err)?;
+            (d, d)
         };
         let (t1, t2) = times.split_once('-').ok_or_else(err)?;
         Ok(Self {
@@ -233,7 +232,11 @@ impl TryFrom<u8> for SpreadPercent {
         if v <= 100 {
             Ok(Self(v))
         } else {
-            Err(InvalidValue::new("spread", "must be 0..=100", v.to_string()))
+            Err(InvalidValue::new(
+                "spread",
+                "must be 0..=100",
+                v.to_string(),
+            ))
         }
     }
 }
@@ -346,16 +349,15 @@ impl ServiceWindowPolicy {
         let off = self.offset();
         let daily = tw.daily_len().whole_seconds();
         let weekly = tw.weekly_len().whole_seconds() as f64;
-        let freq = self
-            .frequency
-            .map_or(weekly / daily as f64, Frequency::get);
+        let freq = self.frequency.map_or(weekly / daily as f64, Frequency::get);
         let base = weekly / freq;
         let spread = f64::from(self.spread.get()) / 100.0;
         let mut interval = (base + (2.0 * jitter.0 - 1.0) * base * spread).max(0.0) as i64;
 
         let mut next = None;
         if tw.contains(now, off) {
-            let left = (tw.previous_start(now, off) + Duration::seconds(daily) - now).whole_seconds();
+            let left =
+                (tw.previous_start(now, off) + Duration::seconds(daily) - now).whole_seconds();
             if interval > left {
                 interval -= left;
             } else {
@@ -418,7 +420,12 @@ mod tests {
 
     #[test]
     fn parse_and_display() {
-        for s in ["mo-we:0800-1200", "sa:2200-0200", "mo-su:0000-2400", "su-sa:0000-0000"] {
+        for s in [
+            "mo-we:0800-1200",
+            "sa:2200-0200",
+            "mo-su:0000-2400",
+            "su-sa:0000-0000",
+        ] {
             assert_eq!(tw(s).to_string(), s);
         }
         assert!("mo-we:0899-1200".parse::<TimeWindow>().is_err());
@@ -459,8 +466,14 @@ mod tests {
     fn next_and_previous_start() {
         let w = tw("mo-we:0800-1200");
         let thu = datetime!(2026-12-03 09:00 UTC);
-        assert_eq!(w.next_start(thu, UtcOffset::UTC), datetime!(2026-12-07 08:00 UTC));
-        assert_eq!(w.previous_start(thu, UtcOffset::UTC), datetime!(2026-12-02 08:00 UTC));
+        assert_eq!(
+            w.next_start(thu, UtcOffset::UTC),
+            datetime!(2026-12-07 08:00 UTC)
+        );
+        assert_eq!(
+            w.previous_start(thu, UtcOffset::UTC),
+            datetime!(2026-12-02 08:00 UTC)
+        );
     }
 
     #[test]
@@ -470,7 +483,11 @@ mod tests {
             ..ServiceWindowPolicy::default()
         };
         assert_eq!(
-            p.standard_pii(ActionClass::Regular, datetime!(2026-11-30 0:00 UTC), Jitter::MID),
+            p.standard_pii(
+                ActionClass::Regular,
+                datetime!(2026-11-30 0:00 UTC),
+                Jitter::MID
+            ),
             86_400
         );
     }
@@ -478,10 +495,18 @@ mod tests {
     #[test]
     fn pii_default_policy_is_daily_without_jitter() {
         let p = ServiceWindowPolicy::default();
-        let pii = p.standard_pii(ActionClass::Regular, datetime!(2026-11-30 10:00 UTC), Jitter::MID);
+        let pii = p.standard_pii(
+            ActionClass::Regular,
+            datetime!(2026-11-30 10:00 UTC),
+            Jitter::MID,
+        );
         assert_eq!(pii, 86_400);
         // ±20 % spread.
-        let lo = p.standard_pii(ActionClass::Regular, datetime!(2026-11-30 10:00 UTC), Jitter::new(0.0));
+        let lo = p.standard_pii(
+            ActionClass::Regular,
+            datetime!(2026-11-30 10:00 UTC),
+            Jitter::new(0.0),
+        );
         assert_eq!(lo, 69_120);
     }
 
@@ -497,11 +522,17 @@ mod tests {
         // Monday 08:00: 4 h left today, 2 h more on Tuesday → Tuesday 10:00.
         let now = datetime!(2026-11-30 08:00 UTC);
         let pii = p.standard_pii(ActionClass::Regular, now, Jitter::MID);
-        assert_eq!(now + Duration::seconds(i64::from(pii)), datetime!(2026-12-01 10:00 UTC));
+        assert_eq!(
+            now + Duration::seconds(i64::from(pii)),
+            datetime!(2026-12-01 10:00 UTC)
+        );
         // Thursday (outside): next window Monday 08:00, 6 h → Tuesday 10:00 (4 h Mon + 2 h Tue).
         let now = datetime!(2026-12-03 09:00 UTC);
         let pii = p.standard_pii(ActionClass::Regular, now, Jitter::MID);
-        assert_eq!(now + Duration::seconds(i64::from(pii)), datetime!(2026-12-08 10:00 UTC));
+        assert_eq!(
+            now + Duration::seconds(i64::from(pii)),
+            datetime!(2026-12-08 10:00 UTC)
+        );
     }
 
     #[test]
@@ -512,7 +543,11 @@ mod tests {
             ..ServiceWindowPolicy::default()
         };
         assert_eq!(
-            p.standard_pii(ActionClass::Regular, datetime!(2026-11-30 0:00 UTC), Jitter::MID),
+            p.standard_pii(
+                ActionClass::Regular,
+                datetime!(2026-11-30 0:00 UTC),
+                Jitter::MID
+            ),
             MIN_PERIODIC_INTERVAL
         );
     }
@@ -527,11 +562,18 @@ mod tests {
         let now = datetime!(2026-11-30 08:01 UTC);
         let n1 = p.next_repeat(ActionClass::Regular, now, None, iv).unwrap();
         assert_eq!(n1, now);
-        let n2 = p.next_repeat(ActionClass::Regular, now, Some(now), iv).unwrap();
+        let n2 = p
+            .next_repeat(ActionClass::Regular, now, Some(now), iv)
+            .unwrap();
         assert_eq!(n2, datetime!(2026-11-30 08:21 UTC));
         let late = datetime!(2026-11-30 08:45 UTC);
         let n4 = p
-            .next_repeat(ActionClass::Regular, late, Some(datetime!(2026-11-30 08:41 UTC)), iv)
+            .next_repeat(
+                ActionClass::Regular,
+                late,
+                Some(datetime!(2026-11-30 08:41 UTC)),
+                iv,
+            )
             .unwrap();
         assert_eq!(n4, datetime!(2026-12-01 08:01 UTC));
     }

@@ -23,6 +23,11 @@ module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 must_use_candidate = "allow"
+doc_markdown = "allow"
+struct_excessive_bools = "allow"
+items_after_statements = "allow"
+option_option = "allow"
+similar_names = "allow"
 
 [workspace.dependencies]
 ferroacs-model = { path = "crates/ferroacs-model" }

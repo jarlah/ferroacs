@@ -258,7 +258,11 @@ string_newtype!(
 impl DeviceId {
     /// Builds the CWMP identity. The fields come from the Inform `DeviceId` struct and are used
     /// verbatim: no percent-decoding (see PARITY.md SD-02).
-    pub fn from_cwmp(oui: &Oui, product_class: Option<&ProductClass>, serial: &SerialNumber) -> Self {
+    pub fn from_cwmp(
+        oui: &Oui,
+        product_class: Option<&ProductClass>,
+        serial: &SerialNumber,
+    ) -> Self {
         let raw = match product_class {
             Some(pc) => format!("{oui}-{pc}-{serial}"),
             None => format!("{oui}-{serial}"),
@@ -273,10 +277,17 @@ string_newtype!(
     Oui,
     "OUI",
     |s| {
-        if s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)) {
+        if s.len() == 6
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+        {
             Ok(())
         } else {
-            Err(InvalidValue::new("OUI", "must be 6 upper-case hex digits", s))
+            Err(InvalidValue::new(
+                "OUI",
+                "must be 6 upper-case hex digits",
+                s,
+            ))
         }
     }
 );
@@ -338,7 +349,11 @@ string_newtype!(
     |s| {
         check_text("file name", s, 128)?;
         if s.contains('/') || s.contains('\\') || s == "." || s == ".." {
-            Err(InvalidValue::new("file name", "must not contain path separators", s))
+            Err(InvalidValue::new(
+                "file name",
+                "must not contain path separators",
+                s,
+            ))
         } else {
             Ok(())
         }
@@ -358,10 +373,16 @@ string_newtype!(
     "username",
     |s| {
         check_text("username", s, 64)?;
-        if s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b)) {
+        if s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b))
+        {
             Ok(())
         } else {
-            Err(InvalidValue::new("username", "only [A-Za-z0-9._-@] allowed", s))
+            Err(InvalidValue::new(
+                "username",
+                "only [A-Za-z0-9._-@] allowed",
+                s,
+            ))
         }
     }
 );
@@ -379,14 +400,30 @@ string_newtype!(
     "parameter key",
     |s| {
         if s.len() > 32 {
-            Err(InvalidValue::new("parameter key", "longer than 32 characters", s))
+            Err(InvalidValue::new(
+                "parameter key",
+                "longer than 32 characters",
+                s,
+            ))
         } else if s.chars().any(char::is_control) {
-            Err(InvalidValue::new("parameter key", "contains control characters", s))
+            Err(InvalidValue::new(
+                "parameter key",
+                "contains control characters",
+                s,
+            ))
         } else {
             Ok(())
         }
     }
 );
+
+impl ParameterKey {
+    /// Builds a key from a hex digest prefix (always valid: ASCII hex, at most 32 bytes).
+    pub(crate) fn from_hex_digest(hex: &str) -> Self {
+        debug_assert!(hex.len() <= 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+        Self(hex.to_owned())
+    }
+}
 
 string_newtype!(
     /// CWMP `CommandKey` (TR-069: `string(32)`).
@@ -394,14 +431,36 @@ string_newtype!(
     "command key",
     |s| {
         if s.len() > 32 {
-            Err(InvalidValue::new("command key", "longer than 32 characters", s))
+            Err(InvalidValue::new(
+                "command key",
+                "longer than 32 characters",
+                s,
+            ))
         } else if s.chars().any(char::is_control) {
-            Err(InvalidValue::new("command key", "contains control characters", s))
+            Err(InvalidValue::new(
+                "command key",
+                "contains control characters",
+                s,
+            ))
         } else {
             Ok(())
         }
     }
 );
+
+impl CommandKey {
+    /// Builds an ACS-generated key: control characters removed, truncated to 32 bytes.
+    pub(crate) fn generated(raw: &str) -> Self {
+        let mut s = String::new();
+        for c in raw.chars().filter(|c| !c.is_control()) {
+            if s.len() + c.len_utf8() > 32 {
+                break;
+            }
+            s.push(c);
+        }
+        Self(s)
+    }
+}
 
 string_newtype!(
     /// USP endpoint identifier (TR-369 §3.3), e.g. `os::012345-SERIAL` or `proto::controller-1`.
@@ -410,10 +469,18 @@ string_newtype!(
     |s| {
         check_text("endpoint id", s, 256)?;
         let Some((authority, rest)) = s.split_once(':') else {
-            return Err(InvalidValue::new("endpoint id", "missing authority scheme", s));
+            return Err(InvalidValue::new(
+                "endpoint id",
+                "missing authority scheme",
+                s,
+            ));
         };
         if authority.is_empty() || !authority.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Err(InvalidValue::new("endpoint id", "invalid authority scheme", s));
+            return Err(InvalidValue::new(
+                "endpoint id",
+                "invalid authority scheme",
+                s,
+            ));
         }
         if rest.is_empty() {
             return Err(InvalidValue::new("endpoint id", "missing instance id", s));
@@ -445,7 +512,10 @@ mod tests {
             DeviceId::from_cwmp(&oui, Some(&pc), &sn).as_str(),
             "00D09E-IAD-ABC%20123"
         );
-        assert_eq!(DeviceId::from_cwmp(&oui, None, &sn).as_str(), "00D09E-ABC%20123");
+        assert_eq!(
+            DeviceId::from_cwmp(&oui, None, &sn).as_str(),
+            "00D09E-ABC%20123"
+        );
     }
 
     #[test]

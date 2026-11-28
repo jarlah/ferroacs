@@ -323,7 +323,9 @@ impl ParamType {
             Self::Long => raw.parse::<i64>().is_ok(),
             Self::UnsignedLong => raw.parse::<u64>().is_ok(),
             Self::Boolean => parse_bool(raw).is_some(),
-            Self::HexBinary => raw.len() % 2 == 0 && raw.bytes().all(|b| b.is_ascii_hexdigit()),
+            Self::HexBinary => {
+                raw.len().is_multiple_of(2) && raw.bytes().all(|b| b.is_ascii_hexdigit())
+            }
             Self::Decimal => raw.parse::<f64>().is_ok_and(f64::is_finite),
         }
     }
@@ -499,7 +501,14 @@ impl ParameterTree {
                 e.t = ty;
             }
             None => {
-                self.0.insert(path, ParamEntry { v: value, t: ty, w: None });
+                self.0.insert(
+                    path,
+                    ParamEntry {
+                        v: value,
+                        t: ty,
+                        w: None,
+                    },
+                );
             }
         }
     }
@@ -584,7 +593,10 @@ mod tests {
         assert!(TypedValue::new(ParamType::Boolean, "1").is_ok());
         assert!(ParamType::Boolean.values_equal("1", "true"));
         assert!(ParamType::UnsignedInt.values_equal("007", "7"));
-        assert_eq!(ParamType::from_wire("xsd:unsignedInt"), ParamType::UnsignedInt);
+        assert_eq!(
+            ParamType::from_wire("xsd:unsignedInt"),
+            ParamType::UnsignedInt
+        );
         assert_eq!(ParamType::from_wire("xsd:weird"), ParamType::String);
     }
 
