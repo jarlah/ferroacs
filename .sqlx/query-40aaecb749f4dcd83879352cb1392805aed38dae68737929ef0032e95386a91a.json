@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET params = (\n               SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(params) AS e(k, v)\n               WHERE NOT (k LIKE ANY($2)))\n           WHERE device_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "40aaecb749f4dcd83879352cb1392805aed38dae68737929ef0032e95386a91a"
+}

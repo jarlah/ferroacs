@@ -17,13 +17,12 @@ use ferroacs_model::ids::{
 };
 use ferroacs_model::job::{DeviceEvent, DeviceFault};
 use ferroacs_model::param::DataModelRoot;
-use ferroacs_storage::devices::{self, NewDevice, Reported};
+use ferroacs_storage::devices::{self, Reported};
 use ferroacs_storage::sessions::{self, SessionId};
-use ferroacs_storage::{profiles, unit_types};
 use time::OffsetDateTime;
 
 use crate::app::AppState;
-use crate::config::{AuthMode, Registration};
+use crate::config::AuthMode;
 use crate::provisioning::{Finish, SessionFacts};
 use flow::{Data, Next, Phase};
 
@@ -386,89 +385,24 @@ fn facts_from_inform(inform: &Inform, client_ip: &str) -> SessionFacts {
     }
 }
 
-/// Registers an unknown device according to [`Registration`]. Returns whether it now exists.
 async fn register(state: &AppState, id: &DeviceId, inform: &Inform) -> anyhow::Result<bool> {
-    let cfg = &state.config.provisioning;
-    if cfg.registration == Registration::Off
-        || cfg
-            .discovery_blocklist
-            .iter()
-            .any(|b| id.as_str().contains(b.as_str()))
-    {
-        return Ok(false);
-    }
-    let pc = inform.device_id.product_class.as_ref().map_or_else(
-        || inform.device_id.oui.as_str().to_owned(),
-        |p| p.as_str().to_owned(),
-    );
     let hw = inform
         .value("DeviceInfo.HardwareVersion")
         .map(|v| v.value.trim().to_owned())
         .filter(|v| !v.is_empty());
-    let name = match (&hw, cfg.append_hw_version) {
-        (Some(hw), true) => format!("{pc}-{hw}"),
-        _ => pc,
-    };
-    let name = UnitTypeName::try_from(name)?;
-    let ut = match unit_types::by_name(&state.pool, &name).await? {
-        Some(ut) => ut.id,
-        None if cfg.registration == Registration::Discovery => {
-            match unit_types::create(
-                &state.pool,
-                &unit_types::NewUnitType {
-                    name: name.clone(),
-                    vendor: inform.device_id.manufacturer.clone(),
-                    description: "created by discovery".into(),
-                    protocol: Protocol::Cwmp,
-                },
-            )
-            .await
-            {
-                Ok(id) => id,
-                // Raced with another node.
-                Err(ferroacs_storage::StorageError::Conflict(_)) => {
-                    unit_types::by_name(&state.pool, &name)
-                        .await?
-                        .map(|u| u.id)
-                        .ok_or_else(|| anyhow::anyhow!("unit type vanished"))?
-                }
-                Err(e) => return Err(e.into()),
-            }
-        }
-        None => return Ok(false),
-    };
-    let default = ProfileName::try_from("default")?;
-    let profile = match profiles::by_name(&state.pool, ut, &default).await? {
-        Some(p) => p.id,
-        None => match profiles::create(&state.pool, ut, &default).await {
-            Ok(id) => id,
-            Err(ferroacs_storage::StorageError::Conflict(_)) => {
-                profiles::by_name(&state.pool, ut, &default)
-                    .await?
-                    .map(|p| p.id)
-                    .ok_or_else(|| anyhow::anyhow!("profile vanished"))?
-            }
-            Err(e) => return Err(e.into()),
-        },
-    };
-    devices::create_if_missing(
-        &state.pool,
-        &NewDevice {
+    crate::provisioning::register(
+        state,
+        &crate::provisioning::Registrant {
             device_id: id.clone(),
             protocol: Protocol::Cwmp,
-            unit_type_id: ut,
-            profile_id: profile,
+            manufacturer: inform.device_id.manufacturer.clone(),
             oui: Some(inform.device_id.oui.clone()),
             product_class: inform.device_id.product_class.clone(),
             serial: Some(inform.device_id.serial_number.clone()),
-            // SD-29: the ACS owns the connection-request credentials.
-            cr_username: Some(inform.device_id.serial_number.as_str().to_owned()),
-            cr_password: Some(uuid::Uuid::new_v4().simple().to_string()[..20].to_owned()),
+            hardware_version: hw,
         },
     )
-    .await?;
-    tracing::info!(device = %id, unit_type = %name, "device registered");
-    Ok(true)
+    .await
 }
 
 async fn on_inform(

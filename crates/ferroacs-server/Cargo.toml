@@ -13,11 +13,15 @@ path = "src/main.rs"
 [dependencies]
 ferroacs-model.workspace = true
 ferroacs-cwmp.workspace = true
+ferroacs-usp.workspace = true
+rumqttc = "0.25"
+prost = "0.14"
+futures-util = "0.3"
 ferroacs-storage.workspace = true
 ferroacs-jobs.workspace = true
 ferroacs-rules.workspace = true
 anyhow = "1"
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 tokio.workspace = true
 tower = "0.5"
 tracing.workspace = true

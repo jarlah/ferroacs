@@ -11,10 +11,8 @@ use ferroacs_model::ids::{DeviceId, JobId};
 use ferroacs_model::job::{DeviceJobStatus, Expectation, JobKind};
 use ferroacs_model::param::{ObjectPath, PathRef};
 use ferroacs_model::provision::{Action, ReadPlan};
-use ferroacs_model::schema::{ParamDef, ParamFlags};
 use ferroacs_storage::devices::Bundle;
 use ferroacs_storage::sessions::SessionId;
-use ferroacs_storage::unit_types;
 use serde::{Deserialize, Serialize};
 
 use crate::app::AppState;
@@ -161,6 +159,15 @@ pub async fn step(
             }
         }
         (Phase::Reading { read_all }, Some(CpeResponse::GetParameterValues(values))) => {
+            if read_all {
+                let root = ferroacs_model::param::ObjectPath::root_of(s.data.facts.root);
+                ferroacs_storage::devices::prune_objects(
+                    &state.pool,
+                    &s.data.device_id,
+                    &[root.as_str().to_owned()],
+                )
+                .await?;
+            }
             provisioning::merge_values(
                 state,
                 &s.data.device_id,
@@ -199,6 +206,21 @@ pub async fn step(
             run_decision(state, s, p).await
         }
         (Phase::DiscoverValues, Some(CpeResponse::GetParameterValues(values))) => {
+            // Writability from GPN was merged first; keep it, but drop instances no longer reported.
+            let reported: std::collections::BTreeSet<_> =
+                values.iter().map(|v| v.path.clone()).collect();
+            let tree =
+                ferroacs_storage::devices::load_params(&state.pool, &s.data.device_id).await?;
+            let stale: Vec<String> = tree
+                .iter()
+                .map(|(p, _)| p)
+                .filter(|p| !reported.contains(*p))
+                .map(|p| p.as_str().to_owned())
+                .collect();
+            if !stale.is_empty() && stale.len() < tree.len() {
+                ferroacs_storage::devices::prune_objects(&state.pool, &s.data.device_id, &stale)
+                    .await?;
+            }
             provisioning::merge_values(
                 state,
                 &s.data.device_id,
@@ -207,7 +229,7 @@ pub async fn step(
             )
             .await?;
             s.data.finish.clear_discover = true;
-            populate_schema(state, &mut p).await?;
+            provisioning::populate_schema(state, &p).await?;
             run_decision(state, s, p).await
         }
         (Phase::Executing { action }, Some(r)) => {
@@ -219,39 +241,6 @@ pub async fn step(
             finish(state, s, Some(&p)).await
         }
     }
-}
-
-/// Creates unit type parameter definitions from a discovered tree if the unit type has none
-/// (FreeACS discovery mode): writable → RW, else R.
-async fn populate_schema(state: &AppState, p: &mut Prepared) -> anyhow::Result<()> {
-    if !p.unit_type.schema.is_empty() {
-        return Ok(());
-    }
-    let tree = ferroacs_storage::devices::load_params(&state.pool, &p.bundle.device_id).await?;
-    let defs: Vec<ParamDef> = tree
-        .iter()
-        .map(|(path, e)| ParamDef {
-            path: path.clone(),
-            ty: e.t,
-            flags: match (e.w == Some(true), is_hidden(path.name())) {
-                (true, true) => "RWC".parse().unwrap_or(ParamFlags::READ_WRITE),
-                (true, false) => ParamFlags::READ_WRITE,
-                (false, _) => ParamFlags::READ_ONLY,
-            },
-            constraint: None,
-        })
-        .collect();
-    unit_types::upsert_params(&state.pool, p.bundle.unit_type_id, &defs).await?;
-    tracing::info!(unit_type = %p.bundle.unit_type_id, params = defs.len(), "unit type schema discovered");
-    Ok(())
-}
-
-/// TR-106 "hidden" parameters (passwords, keys) read back as an empty string, so they must be
-/// confidential (C) or every verification would re-send them.
-fn is_hidden(name: &str) -> bool {
-    ["Password", "Passphrase", "PreSharedKey", "Secret", "WEPKey"]
-        .iter()
-        .any(|k| name.contains(k))
 }
 
 async fn run_decision(

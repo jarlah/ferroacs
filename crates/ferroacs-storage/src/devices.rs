@@ -747,3 +747,33 @@ pub async fn set_mode(
     }
     Ok(())
 }
+
+/// Removes every stored parameter under the given object paths (before merging a fresh read of
+/// those objects, so instances the device deleted do not linger).
+pub async fn prune_objects(pool: &PgPool, id: &DeviceId, objects: &[String]) -> StorageResult<()> {
+    if objects.is_empty() {
+        return Ok(());
+    }
+    let patterns: Vec<String> = objects
+        .iter()
+        .map(|o| {
+            format!(
+                "{}%",
+                o.replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            )
+        })
+        .collect();
+    sqlx::query!(
+        r#"UPDATE devices SET params = (
+               SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(params) AS e(k, v)
+               WHERE NOT (k LIKE ANY($2)))
+           WHERE device_id = $1"#,
+        id as &DeviceId,
+        &patterns,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}

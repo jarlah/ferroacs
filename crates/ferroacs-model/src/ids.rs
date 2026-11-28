@@ -546,3 +546,10 @@ mod tests {
         );
     }
 }
+
+impl EndpointId {
+    /// The default controller endpoint id, `proto::ferroacs`.
+    pub fn default_controller() -> Self {
+        Self("proto::ferroacs".to_owned())
+    }
+}

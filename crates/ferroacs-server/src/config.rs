@@ -85,6 +85,49 @@ pub struct UdpServiceConfig {
     pub listen: SocketAddr,
 }
 
+/// USP controller settings.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UspConfig {
+    /// This controller's endpoint id (TR-369 §3.3).
+    pub endpoint_id: String,
+    /// Serve the WebSocket MTP at `/usp`.
+    pub websocket: bool,
+    pub mqtt: Option<MqttConfig>,
+}
+
+impl Default for UspConfig {
+    fn default() -> Self {
+        Self {
+            endpoint_id: "proto::ferroacs".into(),
+            websocket: true,
+            mqtt: None,
+        }
+    }
+}
+
+/// MQTT MTP: an external broker (mosquitto is the documented default).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MqttConfig {
+    pub host: String,
+    #[serde(default = "default_mqtt_port")]
+    pub port: u16,
+    /// Topic agents publish to; nodes share it via `$share/ferroacs/<topic>`.
+    #[serde(default = "default_mqtt_topic")]
+    pub topic: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
+}
+
+fn default_mqtt_port() -> u16 {
+    1883
+}
+
+fn default_mqtt_topic() -> String {
+    "usp/controller/ferroacs".into()
+}
+
 /// Outgoing e-mail for trigger notifications.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,6 +169,7 @@ pub struct Config {
     /// Run background workers (job rules, kicks, triggers, retention) on this node.
     pub workers: bool,
     pub smtp: Option<SmtpConfig>,
+    pub usp: UspConfig,
     /// Where syslog messages are spooled while the database is unavailable (S-03).
     pub spool_dir: std::path::PathBuf,
 }
@@ -151,6 +195,7 @@ impl Default for Config {
             },
             workers: true,
             smtp: None,
+            usp: UspConfig::default(),
             spool_dir: std::path::PathBuf::from("spool"),
         }
     }
@@ -169,6 +214,9 @@ impl Config {
         }
         if let Ok(k) = std::env::var("FERROACS_SECRET_KEY") {
             cfg.secret_key = k;
+        }
+        if let Err(e) = ferroacs_model::ids::EndpointId::try_from(cfg.usp.endpoint_id.as_str()) {
+            anyhow::bail!("usp.endpoint_id: {e}");
         }
         if cfg.secret_key.len() < 16 {
             anyhow::bail!(

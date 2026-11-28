@@ -31,6 +31,7 @@ pub fn router(state: AppState) -> Router {
         .route("/cwmp", post(cwmp::handle))
         .route("/tr069", post(cwmp::handle))
         .route("/files/{id}/{name}", get(files::download))
+        .route("/usp", get(usp::ws::handler))
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
         .layer(axum::extract::DefaultBodyLimit::max(limit))
@@ -63,6 +64,8 @@ pub async fn serve_with_pool(
         .unwrap_or_else(|| format!("node-{}", uuid::Uuid::new_v4().simple()));
     let state = AppState::new(pool, config, node_id);
     start_udp_services(&state).await?;
+    // Cross-node WebSocket delivery (holds one LISTEN connection).
+    tokio::spawn(usp::outbox_listener(state.clone()));
     spawn_workers(&state);
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app)
@@ -86,6 +89,10 @@ pub async fn start_udp_services(state: &AppState) -> anyhow::Result<()> {
         tracing::info!(listen = %cr::describe(socket.local_addr().ok()), "syslog server listening");
         let _ = state.syslog_addr.set(socket.local_addr()?);
         tokio::spawn(syslog::run(state.clone(), socket));
+    }
+    // USP: the MQTT MTP.
+    if let Some(m) = state.config.usp.mqtt.clone() {
+        tokio::spawn(usp::mqtt::start(state.clone(), m));
     }
     Ok(())
 }

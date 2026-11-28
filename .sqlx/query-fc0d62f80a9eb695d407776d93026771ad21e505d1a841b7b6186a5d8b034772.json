@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM usp_outbox WHERE node_id = $1 RETURNING device_id AS \"device_id: DeviceId\", record",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "device_id: DeviceId",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usp_outbox",
+            "name": "device_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "record",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "usp_outbox",
+            "name": "record"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "fc0d62f80a9eb695d407776d93026771ad21e505d1a841b7b6186a5d8b034772"
+}

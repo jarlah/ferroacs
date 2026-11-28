@@ -13,6 +13,11 @@ path = "src/main.rs"
 [dependencies]
 ferroacs-model.workspace = true
 ferroacs-cwmp.workspace = true
+ferroacs-usp.workspace = true
+rumqttc = "0.25"
+prost = "0.14"
+tokio-tungstenite = "0.30"
+futures-util = "0.3"
 anyhow = "1"
 tokio.workspace = true
 tracing.workspace = true

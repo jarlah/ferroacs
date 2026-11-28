@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE usp_requests SET state =\n              jsonb_set(\n                jsonb_set(\n                  jsonb_set(state, '{data,facts,events}', COALESCE(state #> '{data,facts,events}', '[]'::jsonb) || $2::jsonb),\n                  '{data,facts,event_codes}', COALESCE(state #> '{data,facts,event_codes}', '[]'::jsonb) || $3::jsonb),\n                '{data,facts,reported,software_version}',\n                COALESCE(to_jsonb($4::text), state #> '{data,facts,reported,software_version}', 'null'::jsonb))\n           WHERE device_id = $1 AND expires_at > now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb",
+        "Jsonb",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4c9f6f6c8e4a6552a919b664f6ea27fb1732ae15b5f71281ad89dbbdf62725f3"
+}

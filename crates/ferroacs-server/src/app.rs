@@ -20,6 +20,8 @@ pub struct Inner {
     pub http: reqwest::Client,
     /// The STUN socket, once bound; UDP connection requests are sent from it (cr.rs).
     pub stun_socket: std::sync::OnceLock<Arc<tokio::net::UdpSocket>>,
+    /// USP MTP hub (node-local WebSockets, MQTT client).
+    pub usp: crate::usp::Hub,
     /// Bound syslog address (tests use port 0).
     pub syslog_addr: std::sync::OnceLock<std::net::SocketAddr>,
 }
@@ -37,7 +39,6 @@ impl AppState {
         let _ = rustls::crypto::ring::default_provider().install_default();
         Self(Arc::new(Inner {
             pool,
-            config,
             node_id,
             unit_types: UnitTypeMemo::default(),
             rules: crate::rules::RulesMemo::default(),
@@ -47,6 +48,8 @@ impl AppState {
                 .unwrap_or_default(),
             stun_socket: std::sync::OnceLock::new(),
             syslog_addr: std::sync::OnceLock::new(),
+            usp: crate::usp::Hub::new(&config.usp.endpoint_id),
+            config,
         }))
     }
 }
