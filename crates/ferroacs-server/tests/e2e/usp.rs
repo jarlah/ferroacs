@@ -162,6 +162,38 @@ fn free_port() -> u16 {
         .port()
 }
 
+async fn spawn_mosquitto(conf: &std::path::Path, ready_port: u16) -> std::process::Child {
+    let mut broker = std::process::Command::new("mosquitto")
+        .arg("-c")
+        .arg(conf)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("mosquitto must be installed on PATH");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = broker.try_wait().unwrap() {
+            let mut err = String::new();
+            if let Some(mut stderr) = broker.stderr.take() {
+                use std::io::Read as _;
+                let _ = stderr.read_to_string(&mut err);
+            }
+            panic!("mosquitto exited early with {status}: {err}");
+        }
+        if tokio::net::TcpStream::connect(("127.0.0.1", ready_port))
+            .await
+            .is_ok()
+        {
+            return broker;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "mosquitto failed to listen on 127.0.0.1:{ready_port} within 5s"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
 async fn usp_over_mqtt(pool: PgPool) {
     let port = free_port();
@@ -171,14 +203,7 @@ async fn usp_over_mqtt(pool: PgPool) {
         format!("listener {port} 127.0.0.1\nallow_anonymous true\n"),
     )
     .unwrap();
-    let mut broker = std::process::Command::new("mosquitto")
-        .arg("-c")
-        .arg(&conf)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("mosquitto from the nix shell");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut broker = spawn_mosquitto(&conf, port).await;
     let mut cfg = common::config();
     cfg.usp.mqtt = Some(ferroacs_server::config::MqttConfig {
         host: "127.0.0.1".into(),
@@ -334,14 +359,7 @@ async fn usp_over_mqtt_tls(pool: PgPool) {
         ),
     )
     .unwrap();
-    let mut broker = std::process::Command::new("mosquitto")
-        .arg("-c")
-        .arg(&conf)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("mosquitto from the nix shell");
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    let mut broker = spawn_mosquitto(&conf, plain_port).await;
 
     let mut cfg = common::config();
     cfg.usp.mqtt = Some(ferroacs_server::config::MqttConfig {
