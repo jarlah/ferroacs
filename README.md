@@ -218,6 +218,10 @@ just loadtest      # 1M-device sustained + 10× burst benchmark
 - **Engineering & Architecture Docs:** [`design/adr/`](design/adr/) · [`design/PARITY.md`](design/PARITY.md) · [`design/PERFORMANCE.md`](design/PERFORMANCE.md) · [`design/PROGRESS.md`](design/PROGRESS.md)
 - **Community & Governance:** [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) · [`CHANGELOG.md`](CHANGELOG.md)
 
+## Maintainer
+
+Maintained by **Jarl André Hübenthal** — [GitHub](https://github.com/jarlah) · [LinkedIn](https://www.linkedin.com/in/jarlandreh/).
+
 ## Acknowledgments & Attribution
 
 ferroacs is a ground-up Rust rewrite that stands on the shoulders of prior open-source ACS work,
