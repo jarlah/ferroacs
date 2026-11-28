@@ -1,0 +1,18 @@
+[package]
+name = "ferroacs-rules"
+description = "Typed, total provisioning rule DSL for ferroacs (checked at load time)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ferroacs-model.workspace = true
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

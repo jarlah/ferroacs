@@ -28,6 +28,7 @@ items_after_statements = "allow"
 option_option = "allow"
 similar_names = "allow"
 too_many_lines = "allow"
+many_single_char_names = "allow"
 
 [workspace.dependencies]
 ferroacs-model = { path = "crates/ferroacs-model" }
@@ -35,6 +36,7 @@ ferroacs-cwmp = { path = "crates/ferroacs-cwmp" }
 ferroacs-storage = { path = "crates/ferroacs-storage" }
 ferroacs-sim = { path = "crates/ferroacs-sim" }
 ferroacs-jobs = { path = "crates/ferroacs-jobs" }
+ferroacs-rules = { path = "crates/ferroacs-rules" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

@@ -536,6 +536,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferroacs-rules"
+version = "0.1.0"
+dependencies = [
+ "ferroacs-model",
+ "proptest",
+ "regex",
+ "thiserror",
+]
+
+[[package]]
 name = "ferroacs-server"
 version = "0.1.0"
 dependencies = [
@@ -547,6 +557,7 @@ dependencies = [
  "ferroacs-cwmp",
  "ferroacs-jobs",
  "ferroacs-model",
+ "ferroacs-rules",
  "ferroacs-sim",
  "ferroacs-storage",
  "hex",
@@ -1399,6 +1410,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]

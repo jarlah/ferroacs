@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT d.device_id AS \"device_id: DeviceId\", d.protocol, d.unit_type_id AS \"unit_type_id: UnitTypeId\",\n                  u.updated_at AS unit_type_version,\n                  d.profile_id AS \"profile_id: ProfileId\", p.params AS \"profile_params: Json<Values>\", p.rules AS profile_rules,\n                  p.updated_at AS profile_version,\n                  p.service_window AS \"service_window: Json<ServiceWindowPolicy>\",\n                  f.id AS \"fw_id?: FileId\", f.name AS \"fw_name?\", f.size AS \"fw_size?\", f.sha256 AS \"fw_sha256?\",\n                  f.version AS \"fw_version?\", f.target_name AS \"fw_target?\",\n                  d.serial, d.software_version, d.periodic_interval, d.overrides AS \"overrides: Json<Values>\",\n                  d.provisioning_mode, d.pending_action, d.discover_requested, d.applied_key, d.last_verified_at,\n                  d.current_job AS \"current_job: Json<CurrentJob>\", d.job_history AS \"job_history: Json<JobHistory>\",\n                  d.in_disruptive_chain, d.cpe_username, d.cpe_password_hash, d.cpe_digest_ha1, d.debug_until,\n                  d.first_seen_at, d.cr_username, d.cr_password,\n                  (SELECT coalesce(jsonb_agg(jsonb_build_object(\n                        'id', j.id, 'kind', j.kind, 'class', j.action_class, 'status', j.status,\n                        'group_id', j.group_id, 'filter', g.effective_filter, 'depends_on', j.depends_on,\n                        'repeat_count', j.repeat_count, 'repeat_interval_secs', j.repeat_interval_secs,\n                        'stages', j.stages, 'current_stage', j.current_stage, 'params', j.params,\n                        'stop_rules', j.stop_rules,\n                        'file', CASE WHEN jf.id IS NULL THEN NULL ELSE jsonb_build_object(\n                            'id', jf.id, 'kind', jf.kind, 'url_path', 'files/' || jf.id || '/' || jf.name,\n                            'size', jf.size, 'sha256_hex', jf.sha256, 'version', jf.version,\n                            'target_name', jf.target_name) END\n                     ) ORDER BY j.id), '[]'::jsonb)\n                   FROM jobs j JOIN groups g ON g.id = j.group_id LEFT JOIN files jf ON jf.id = j.file_id\n                   WHERE j.unit_type_id = d.unit_type_id AND j.status = 'started' AND j.kind <> 'kick')\n                   AS \"active_jobs!: Json<Vec<ActiveJob>>\"\n           FROM devices d\n           JOIN profiles p ON p.id = d.profile_id\n           JOIN unit_types u ON u.id = d.unit_type_id\n           LEFT JOIN files f ON f.id = p.firmware_file_id\n           WHERE d.device_id = $1",
+  "query": "SELECT d.device_id AS \"device_id: DeviceId\", d.protocol, d.unit_type_id AS \"unit_type_id: UnitTypeId\",\n                  u.updated_at AS unit_type_version,\n                  d.profile_id AS \"profile_id: ProfileId\", p.name AS profile_name, p.params AS \"profile_params: Json<Values>\", p.rules AS profile_rules,\n                  p.updated_at AS profile_version,\n                  p.service_window AS \"service_window: Json<ServiceWindowPolicy>\",\n                  f.id AS \"fw_id?: FileId\", f.name AS \"fw_name?\", f.size AS \"fw_size?\", f.sha256 AS \"fw_sha256?\",\n                  f.version AS \"fw_version?\", f.target_name AS \"fw_target?\",\n                  d.serial, d.oui, d.product_class, d.hardware_version, d.ip, d.software_version, d.periodic_interval, d.overrides AS \"overrides: Json<Values>\",\n                  d.provisioning_mode, d.pending_action, d.discover_requested, d.applied_key, d.last_verified_at,\n                  d.current_job AS \"current_job: Json<CurrentJob>\", d.job_history AS \"job_history: Json<JobHistory>\",\n                  d.in_disruptive_chain, d.cpe_username, d.cpe_password_hash, d.cpe_digest_ha1, d.debug_until,\n                  d.first_seen_at, d.cr_username, d.cr_password,\n                  (SELECT coalesce(jsonb_agg(jsonb_build_object(\n                        'id', j.id, 'kind', j.kind, 'class', j.action_class, 'status', j.status,\n                        'group_id', j.group_id, 'filter', g.effective_filter, 'depends_on', j.depends_on,\n                        'repeat_count', j.repeat_count, 'repeat_interval_secs', j.repeat_interval_secs,\n                        'stages', j.stages, 'current_stage', j.current_stage, 'params', j.params,\n                        'stop_rules', j.stop_rules,\n                        'file', CASE WHEN jf.id IS NULL THEN NULL ELSE jsonb_build_object(\n                            'id', jf.id, 'kind', jf.kind, 'url_path', 'files/' || jf.id || '/' || jf.name,\n                            'size', jf.size, 'sha256_hex', jf.sha256, 'version', jf.version,\n                            'target_name', jf.target_name) END\n                     ) ORDER BY j.id), '[]'::jsonb)\n                   FROM jobs j JOIN groups g ON g.id = j.group_id LEFT JOIN files jf ON jf.id = j.file_id\n                   WHERE j.unit_type_id = d.unit_type_id AND j.status = 'started' AND j.kind <> 'kick')\n                   AS \"active_jobs!: Json<Vec<ActiveJob>>\"\n           FROM devices d\n           JOIN profiles p ON p.id = d.profile_id\n           JOIN unit_types u ON u.id = d.unit_type_id\n           LEFT JOIN files f ON f.id = p.firmware_file_id\n           WHERE d.device_id = $1",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,17 @@
       },
       {
         "ordinal": 5,
+        "name": "profile_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "profiles",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "profile_params: Json<Values>",
         "type_info": "Jsonb",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "profile_rules",
         "type_info": "Text",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "profile_version",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "service_window: Json<ServiceWindowPolicy>",
         "type_info": "Jsonb",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "fw_id?: FileId",
         "type_info": "Int8",
         "origin": {
@@ -114,7 +125,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "fw_name?",
         "type_info": "Text",
         "origin": {
@@ -125,7 +136,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "fw_size?",
         "type_info": "Int8",
         "origin": {
@@ -136,7 +147,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "fw_sha256?",
         "type_info": "Text",
         "origin": {
@@ -147,7 +158,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "fw_version?",
         "type_info": "Text",
         "origin": {
@@ -158,7 +169,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "fw_target?",
         "type_info": "Text",
         "origin": {
@@ -169,7 +180,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "serial",
         "type_info": "Text",
         "origin": {
@@ -180,7 +191,51 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
+        "name": "oui",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "oui"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "product_class",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "product_class"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "hardware_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "hardware_version"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "ip",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "ip"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
         "name": "software_version",
         "type_info": "Text",
         "origin": {
@@ -191,7 +246,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 22,
         "name": "periodic_interval",
         "type_info": "Int4",
         "origin": {
@@ -202,7 +257,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 23,
         "name": "overrides: Json<Values>",
         "type_info": "Jsonb",
         "origin": {
@@ -213,7 +268,7 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 24,
         "name": "provisioning_mode",
         "type_info": "Text",
         "origin": {
@@ -224,7 +279,7 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 25,
         "name": "pending_action",
         "type_info": "Text",
         "origin": {
@@ -235,7 +290,7 @@
         }
       },
       {
-        "ordinal": 21,
+        "ordinal": 26,
         "name": "discover_requested",
         "type_info": "Bool",
         "origin": {
@@ -246,7 +301,7 @@
         }
       },
       {
-        "ordinal": 22,
+        "ordinal": 27,
         "name": "applied_key",
         "type_info": "Text",
         "origin": {
@@ -257,7 +312,7 @@
         }
       },
       {
-        "ordinal": 23,
+        "ordinal": 28,
         "name": "last_verified_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -268,7 +323,7 @@
         }
       },
       {
-        "ordinal": 24,
+        "ordinal": 29,
         "name": "current_job: Json<CurrentJob>",
         "type_info": "Jsonb",
         "origin": {
@@ -279,7 +334,7 @@
         }
       },
       {
-        "ordinal": 25,
+        "ordinal": 30,
         "name": "job_history: Json<JobHistory>",
         "type_info": "Jsonb",
         "origin": {
@@ -290,7 +345,7 @@
         }
       },
       {
-        "ordinal": 26,
+        "ordinal": 31,
         "name": "in_disruptive_chain",
         "type_info": "Bool",
         "origin": {
@@ -301,7 +356,7 @@
         }
       },
       {
-        "ordinal": 27,
+        "ordinal": 32,
         "name": "cpe_username",
         "type_info": "Text",
         "origin": {
@@ -312,7 +367,7 @@
         }
       },
       {
-        "ordinal": 28,
+        "ordinal": 33,
         "name": "cpe_password_hash",
         "type_info": "Text",
         "origin": {
@@ -323,7 +378,7 @@
         }
       },
       {
-        "ordinal": 29,
+        "ordinal": 34,
         "name": "cpe_digest_ha1",
         "type_info": "Text",
         "origin": {
@@ -334,7 +389,7 @@
         }
       },
       {
-        "ordinal": 30,
+        "ordinal": 35,
         "name": "debug_until",
         "type_info": "Timestamptz",
         "origin": {
@@ -345,7 +400,7 @@
         }
       },
       {
-        "ordinal": 31,
+        "ordinal": 36,
         "name": "first_seen_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -356,7 +411,7 @@
         }
       },
       {
-        "ordinal": 32,
+        "ordinal": 37,
         "name": "cr_username",
         "type_info": "Text",
         "origin": {
@@ -367,7 +422,7 @@
         }
       },
       {
-        "ordinal": 33,
+        "ordinal": 38,
         "name": "cr_password",
         "type_info": "Text",
         "origin": {
@@ -378,7 +433,7 @@
         }
       },
       {
-        "ordinal": 34,
+        "ordinal": 39,
         "name": "active_jobs!: Json<Vec<ActiveJob>>",
         "type_info": "Jsonb",
         "origin": "Expression"
@@ -399,6 +454,11 @@
       false,
       false,
       false,
+      false,
+      true,
+      true,
+      true,
+      true,
       true,
       true,
       true,
@@ -427,5 +487,5 @@
       null
     ]
   },
-  "hash": "2a93ad64a32d67d840f397e8278f3d49e2f0235968af53c64320ad33b91c53f6"
+  "hash": "b27e31ad7256262fe3cb64702b49c7ce3a13e78eef9defa1053c893f00b4e0f3"
 }

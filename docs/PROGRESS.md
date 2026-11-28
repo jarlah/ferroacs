@@ -7,6 +7,13 @@ Resume from this file plus `docs/PARITY.md`. Keep it updated after every milesto
   TR-069 / TR-111 / TR-369 and fix bugs, recording them in PARITY.md §16.
 - Keep `just check` green after every commit (fmt, clippy -D warnings, tests, sqlx prepare --check, deny).
 
+## Final step (user instruction, 2026-11-28)
+When the definition of done is met: create a **private** GitHub repository `ferroacs`
+(`gh repo create ferroacs --private --source . --push`), push, then verify with
+`gh repo view --json visibility` and, if it is not PRIVATE, immediately run
+`gh repo edit --visibility private --accept-visibility-change-consequences`.
+Until then: local commits only.
+
 ## Done
 - Step 0: reference repos cloned, skeleton (flake, toolchain, .envrc) recreated, `nix develop` verified
   (rustc 1.100, cargo-leptos 0.3.11, sqlx 0.9.1, PG 17.12 + TimescaleDB).

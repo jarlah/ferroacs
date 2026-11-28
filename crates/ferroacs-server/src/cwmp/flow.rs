@@ -77,10 +77,13 @@ async fn prepared(state: &AppState, data: &mut Data) -> anyhow::Result<Option<Pr
             .unit_types
             .get(&state.pool, b.unit_type_id, b.unit_type_version)
             .await?;
-        return Ok(Some(Prepared {
+        let mut p = Prepared {
             bundle: *b,
             unit_type,
-        }));
+            rules: None,
+        };
+        p.rules = state.rules.get(&p);
+        return Ok(Some(p));
     }
     provisioning::prepare(state, &data.device_id).await
 }

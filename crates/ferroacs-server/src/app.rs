@@ -15,6 +15,7 @@ pub struct Inner {
     pub config: Config,
     pub node_id: String,
     pub unit_types: UnitTypeMemo,
+    pub rules: crate::rules::RulesMemo,
     /// Outgoing HTTP (connection requests, webhooks).
     pub http: reqwest::Client,
     /// The STUN socket, once bound; UDP connection requests are sent from it (cr.rs).
@@ -35,6 +36,7 @@ impl AppState {
             config,
             node_id,
             unit_types: UnitTypeMemo::default(),
+            rules: crate::rules::RulesMemo::default(),
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(10))
                 .build()

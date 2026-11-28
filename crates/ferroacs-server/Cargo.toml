@@ -15,6 +15,7 @@ ferroacs-model.workspace = true
 ferroacs-cwmp.workspace = true
 ferroacs-storage.workspace = true
 ferroacs-jobs.workspace = true
+ferroacs-rules.workspace = true
 anyhow = "1"
 axum = "0.8"
 tokio.workspace = true
@@ -44,4 +45,5 @@ workspace = true
 
 [dev-dependencies]
 ferroacs-sim.workspace = true
+ferroacs-cwmp.workspace = true
 reqwest = { version = "0.13", default-features = false }

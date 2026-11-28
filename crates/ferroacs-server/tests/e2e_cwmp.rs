@@ -105,3 +105,43 @@ async fn unknown_device_without_registration_gets_no_rpcs(pool: PgPool) {
         .unwrap();
     assert_eq!(n, 0);
 }
+
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn provisioning_via_rules(pool: PgPool) {
+    let server = common::start(pool.clone(), common::config()).await;
+    let mut cpe = common::cpe(&server, "RULE01");
+    cpe.session(&[]).await.unwrap();
+    let id = DeviceId::try_from("00D09E-SimGW-RULE01").unwrap();
+    let b = devices::load_bundle(&pool, &id).await.unwrap().unwrap();
+    let ut = unit_types::get(&pool, b.unit_type_id).await.unwrap();
+    let src = r#"
+        rule "ssid per device" priority 5
+        when param("Device.DeviceInfo.ModelName") ?? "" == "SimGW-1"
+        set "Device.WiFi.SSID.1.SSID" = concat("ferro-", lower(serial))
+
+        rule "ntp" set "Device.Time.NTPServer1" = "ntp.ferroacs.example"
+    "#;
+    // Validated at save time against the discovered schema.
+    ferroacs_rules::compile(src, &ut.schema).unwrap();
+    assert!(
+        ferroacs_rules::compile(
+            r#"rule "x" set "Device.DeviceInfo.ModelName" = "y""#,
+            &ut.schema
+        )
+        .is_err()
+    );
+    let mut prof = profiles::get(&pool, b.profile_id).await.unwrap();
+    prof.rules = src.into();
+    profiles::update(&pool, &prof).await.unwrap();
+
+    let s = cpe.session(&[]).await.unwrap();
+    assert!(s.rpcs.contains(&"SetParameterValues"), "{s:?}");
+    assert_eq!(cpe.value("Device.WiFi.SSID.1.SSID"), Some("ferro-rule01"));
+    assert_eq!(
+        cpe.value("Device.Time.NTPServer1"),
+        Some("ntp.ferroacs.example")
+    );
+    // Converged: the rule output is part of the desired hash; no writes next time.
+    let s = cpe.session(&[]).await.unwrap();
+    assert!(!s.rpcs.contains(&"SetParameterValues"), "{s:?}");
+}
