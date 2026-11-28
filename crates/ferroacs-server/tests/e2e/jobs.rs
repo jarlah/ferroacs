@@ -1,8 +1,6 @@
 //! Jobs end-to-end: staged firmware rollout with canary stage, verification via
 //! TransferComplete, stop rules, reboot jobs.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod common;
+use crate::common;
 
 use ferroacs_model::device::FileKind;
 use ferroacs_model::group::GroupFilter;

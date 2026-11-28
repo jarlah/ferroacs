@@ -1,0 +1,18 @@
+//! Consolidated end-to-end integration test suite for `ferroacs-server`.
+//!
+//! Keeping all e2e suites as submodules of a single integration test binary avoids linking
+//! `ferroacs-server` and its dependency graph ten separate times.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+mod admin;
+mod api;
+mod cli;
+mod commands;
+mod cr;
+mod cwmp;
+mod jobs;
+mod ops;
+mod syslog;
+mod usp;

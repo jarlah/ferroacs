@@ -1,14 +1,7 @@
 //! Administrative operations through the REST API: device comment/inspection message, moving
 //! between profiles, provisioning modes, files, syslog search, job lifecycle with retry of
 //! failed devices, unit type export, and cascade delete.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::too_many_lines
-)]
-
-mod common;
+use crate::common;
 
 use ferroacs_model::ids::{DeviceId, JobId, Username};
 use ferroacs_model::job::DeviceJobStatus;

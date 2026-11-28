@@ -1,7 +1,5 @@
 //! Syslog ingestion, syslog events, triggers (webhook action) and heartbeats end-to-end.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 

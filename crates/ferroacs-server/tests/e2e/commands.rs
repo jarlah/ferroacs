@@ -1,9 +1,7 @@
 //! End-to-end tests for TR-069 (CWMP) and TR-369 (USP) on-demand commands,
 //! CWMP Upload sink, DUStateChangeComplete, USP ValueChange live merge,
 //! Subscribe/Unsubscribe, and USP E2E SessionContext + SAR reassembly.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

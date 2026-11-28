@@ -1,7 +1,5 @@
 //! TR-069 end-to-end tests: ferroacs-sim CPE ↔ in-process server ↔ real Postgres.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod common;
+use crate::common;
 
 use ferroacs_model::ids::{DeviceId, UnitTypeName};
 use ferroacs_model::param::{ParameterPath, TypedValue};

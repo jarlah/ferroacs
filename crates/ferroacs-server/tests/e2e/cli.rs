@@ -1,7 +1,5 @@
 //! The CLI against a real server (the old shell's main capabilities).
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod common;
+use crate::common;
 
 use clap::Parser;
 use ferroacs_model::ids::Username;

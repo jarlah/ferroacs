@@ -1,8 +1,6 @@
 //! USP end-to-end over WebSocket and MQTT: subscriptions, discovery, provisioning,
 //! firmware via FirmwareImage Download() verified by OperationComplete + Boot!.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

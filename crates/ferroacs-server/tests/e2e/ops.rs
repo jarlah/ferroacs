@@ -1,7 +1,5 @@
 //! Operations: Prometheus metrics, count snapshots and retention.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod common;
+use crate::common;
 
 use ferroacs_model::group::GroupFilter;
 use ferroacs_model::ids::{GroupName, UnitTypeName};

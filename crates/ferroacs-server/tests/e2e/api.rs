@@ -1,7 +1,5 @@
 //! REST API end-to-end: auth (basic, token, UI cookie), scoping, CRUD, actions.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod common;
+use crate::common;
 
 use ferroacs_model::ids::Username;
 use ferroacs_storage::users::{self, Role};
