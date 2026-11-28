@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "ferroacs-jobs"
 description = "ferroacs job scheduler: staged rollout, stop rules, timeouts, sweeps"
 readme = "README.md"

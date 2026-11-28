@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "ferroacs-server"
 description = "ferroacs ACS server: CWMP, USP, API, UI, syslog, STUN"
 readme = "README.md"
@@ -22,7 +23,7 @@ leptos_axum = { version = "0.8", optional = true }
 ferroacs-model.workspace = true
 ferroacs-cwmp.workspace = true
 ferroacs-usp.workspace = true
-rumqttc = "0.25"
+rumqttc = { version = "0.25", default-features = false }
 prost = "0.14"
 futures-util = "0.3"
 ferroacs-storage.workspace = true

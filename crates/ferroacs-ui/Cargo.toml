@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "ferroacs-ui"
 description = "ferroacs web UI (Leptos: SSR + hydration + server functions)"
 readme = "README.md"

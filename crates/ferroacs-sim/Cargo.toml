@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "ferroacs-sim"
 description = "CPE simulator for ferroacs: TR-069 CPEs and USP agents, e2e and load testing"
 readme = "README.md"
@@ -15,7 +16,7 @@ path = "src/main.rs"
 ferroacs-model.workspace = true
 ferroacs-cwmp.workspace = true
 ferroacs-usp.workspace = true
-rumqttc = "0.25"
+rumqttc = { version = "0.25", default-features = false }
 prost = "0.14"
 tokio-tungstenite = "0.30"
 futures-util = "0.3"

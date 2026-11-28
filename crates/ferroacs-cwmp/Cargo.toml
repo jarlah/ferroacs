@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "ferroacs-cwmp"
 description = "TR-069 (CWMP) SOAP codec and typestate session for ferroacs"
 readme = "README.md"

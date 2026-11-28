@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "ferroacs-usp"
 description = "TR-369 (USP) records and messages for ferroacs, with an MTP abstraction"
 readme = "README.md"

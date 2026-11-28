@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "ferroacs-rules"
 description = "Typed, total provisioning rule DSL for ferroacs (checked at load time)"
 readme = "README.md"

@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "ferroacs-model"
 description = "Protocol-agnostic device model, domain types and provisioning decisions for ferroacs"
 readme = "README.md"
