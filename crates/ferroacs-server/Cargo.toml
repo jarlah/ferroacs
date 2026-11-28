@@ -1,0 +1,40 @@
+[package]
+name = "ferroacs-server"
+description = "ferroacs ACS server: CWMP, USP, API, UI, syslog, STUN"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "ferroacs-server"
+path = "src/main.rs"
+
+[dependencies]
+ferroacs-model.workspace = true
+ferroacs-cwmp.workspace = true
+ferroacs-storage.workspace = true
+anyhow = "1"
+axum = "0.8"
+tokio.workspace = true
+tower = "0.5"
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+toml = "0.9"
+clap = { version = "4", features = ["derive", "env"] }
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
+md-5 = "0.11"
+sha2.workspace = true
+hmac = "0.13"
+hex.workspace = true
+base64 = "0.22"
+rand = "0.10"
+uuid = { version = "1", features = ["v4"] }
+bytes = "1"
+
+[lints]
+workspace = true

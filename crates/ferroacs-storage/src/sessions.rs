@@ -150,3 +150,30 @@ pub async fn sweep_expired(pool: &PgPool, now: OffsetDateTime) -> StorageResult<
             .rows_affected(),
     )
 }
+
+/// Deletes every other open session of `device` (the newest Inform wins).
+pub async fn supersede(pool: &PgPool, device: &DeviceId, keep: SessionId) -> StorageResult<u64> {
+    Ok(sqlx::query!(
+        "DELETE FROM cwmp_sessions WHERE device_id = $1 AND id <> $2",
+        device as &DeviceId,
+        keep.0
+    )
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
+/// Deletes the session and reports whether it still existed. Finalization must abort if not:
+/// the session was superseded or expired, and its results are stale.
+pub async fn claim_for_finish(
+    tx: &mut Transaction<'_, Postgres>,
+    id: SessionId,
+) -> StorageResult<bool> {
+    Ok(
+        sqlx::query!("DELETE FROM cwmp_sessions WHERE id = $1", id.0)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected()
+            > 0,
+    )
+}

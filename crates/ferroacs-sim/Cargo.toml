@@ -1,0 +1,32 @@
+[package]
+name = "ferroacs-sim"
+description = "CPE simulator for ferroacs: TR-069 CPEs and USP agents, e2e and load testing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "ferroacs-sim"
+path = "src/main.rs"
+
+[dependencies]
+ferroacs-model.workspace = true
+ferroacs-cwmp.workspace = true
+anyhow = "1"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+reqwest = { version = "0.13", default-features = false }
+md-5 = "0.11"
+hex.workspace = true
+rand = "0.10"
+clap = { version = "4", features = ["derive"] }
+hdrhistogram = "7"
+
+[lints]
+workspace = true

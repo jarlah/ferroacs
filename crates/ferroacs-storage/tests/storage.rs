@@ -128,7 +128,10 @@ async fn bundle_roundtrip(pool: PgPool) {
 
     let b = devices::load_bundle(&pool, &id).await.unwrap().unwrap();
     assert_eq!(b.profile_params.len(), 1);
-    assert_eq!(b.active_jobs, [] as [ferroacs_storage::devices::ActiveJob; 0]);
+    assert_eq!(
+        b.active_jobs,
+        [] as [ferroacs_storage::devices::ActiveJob; 0]
+    );
     assert!(b.first_seen_at.is_some());
     let ut_row = unit_types::get(&pool, ut).await.unwrap();
     assert_eq!(ut_row.schema.len(), 1);

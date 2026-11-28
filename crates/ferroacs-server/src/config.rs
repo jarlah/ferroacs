@@ -1,0 +1,157 @@
+//! Server configuration (TOML file + environment overrides).
+
+use std::net::SocketAddr;
+use std::path::Path;
+
+use serde::Deserialize;
+
+/// How CPEs authenticate to the ACS (P-18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMode {
+    None,
+    Basic,
+    #[default]
+    Digest,
+}
+
+/// What happens when an unknown device informs (P-05, P-07).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Registration {
+    /// Unknown devices get an InformResponse and nothing else (FreeACS default).
+    #[default]
+    Off,
+    /// Register devices whose ProductClass names an existing unit type (default profile).
+    KnownUnitTypes,
+    /// FreeACS discovery mode: also create the unit type and default profile.
+    Discovery,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CwmpConfig {
+    pub auth: AuthMode,
+    pub realm: String,
+    /// Shared ACS credentials accepted from every CPE; per-device credentials take precedence.
+    pub username: Option<String>,
+    pub password: Option<String>,
+    /// Require the same credentials for file downloads (FreeACS `file.auth.used`).
+    pub file_auth: bool,
+    /// Maximum accepted request body.
+    pub max_body_bytes: usize,
+}
+
+impl Default for CwmpConfig {
+    fn default() -> Self {
+        Self {
+            auth: AuthMode::Digest,
+            realm: "ferroacs".into(),
+            username: None,
+            password: None,
+            file_auth: false,
+            max_body_bytes: 8 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProvisioningConfig {
+    pub registration: Registration,
+    /// Append the hardware version to discovered unit type names.
+    pub append_hw_version: bool,
+    /// Devices whose id contains one of these strings are never auto-registered.
+    pub discovery_blocklist: Vec<String>,
+    /// Cluster-wide concurrent download limit.
+    pub concurrent_download_limit: i64,
+}
+
+impl Default for ProvisioningConfig {
+    fn default() -> Self {
+        Self {
+            registration: Registration::Off,
+            append_hw_version: false,
+            discovery_blocklist: Vec::new(),
+            concurrent_download_limit: 1_000_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UdpServiceConfig {
+    pub enabled: bool,
+    pub listen: SocketAddr,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub listen: SocketAddr,
+    /// Base URL devices use to reach this ACS (file downloads, USP).
+    pub public_url: String,
+    pub database_url: String,
+    pub db_max_connections: u32,
+    /// Secret for digest nonces and UI sessions; must be identical on all nodes.
+    pub secret_key: String,
+    pub node_id: Option<String>,
+    pub cwmp: CwmpConfig,
+    pub provisioning: ProvisioningConfig,
+    pub stun: UdpServiceConfig,
+    pub syslog: UdpServiceConfig,
+    /// Run background workers (job rules, kicks, triggers, retention) on this node.
+    pub workers: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            listen: SocketAddr::from(([0, 0, 0, 0], 8080)),
+            public_url: "http://localhost:8080".into(),
+            database_url: "postgres://ferroacs:ferroacs@localhost:5433/ferroacs".into(),
+            db_max_connections: 32,
+            secret_key: String::new(),
+            node_id: None,
+            cwmp: CwmpConfig::default(),
+            provisioning: ProvisioningConfig::default(),
+            stun: UdpServiceConfig {
+                enabled: true,
+                listen: SocketAddr::from(([0, 0, 0, 0], 3478)),
+            },
+            syslog: UdpServiceConfig {
+                enabled: true,
+                listen: SocketAddr::from(([0, 0, 0, 0], 5514)),
+            },
+            workers: true,
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: Option<&Path>) -> anyhow::Result<Self> {
+        let mut cfg: Self = match path {
+            Some(p) => toml::from_str(&std::fs::read_to_string(p)?)?,
+            None => Self::default(),
+        };
+        if let Ok(url) =
+            std::env::var("FERROACS_DATABASE_URL").or_else(|_| std::env::var("DATABASE_URL"))
+        {
+            cfg.database_url = url;
+        }
+        if let Ok(k) = std::env::var("FERROACS_SECRET_KEY") {
+            cfg.secret_key = k;
+        }
+        if cfg.secret_key.len() < 16 {
+            anyhow::bail!(
+                "secret_key must be set (>= 16 chars) in the config or FERROACS_SECRET_KEY"
+            );
+        }
+        if cfg.cwmp.auth != AuthMode::None && cfg.cwmp.username.is_none() {
+            tracing::warn!(
+                "cwmp.auth is enabled but no shared credentials are configured; only devices with per-device credentials can connect"
+            );
+        }
+        Ok(cfg)
+    }
+}

@@ -150,12 +150,27 @@ async fn refresh_descendants(
     Ok(())
 }
 
+/// Serialises hierarchy changes within a unit type (cycle checks and subtree refreshes).
+async fn lock_hierarchy(
+    tx: &mut Transaction<'_, Postgres>,
+    unit_type: UnitTypeId,
+) -> StorageResult<()> {
+    sqlx::query!(
+        "SELECT pg_advisory_xact_lock(hashtextextended('groups', $1))",
+        unit_type as UnitTypeId
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 pub async fn create(
     pool: &PgPool,
     unit_type: UnitTypeId,
     g: &GroupInput,
 ) -> StorageResult<GroupId> {
     let mut tx = pool.begin().await?;
+    lock_hierarchy(&mut tx, unit_type).await?;
     let eff = g
         .filter
         .and(&parent_effective(&mut tx, unit_type, g.parent_id).await?);
@@ -187,6 +202,7 @@ pub async fn update(pool: &PgPool, id: GroupId, g: &GroupInput) -> StorageResult
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(StorageError::NotFound("group"))?;
+    lock_hierarchy(&mut tx, unit_type).await?;
     // Reject cycles: the new parent must not be this group or one of its descendants.
     if let Some(parent) = g.parent_id {
         let cyclic = sqlx::query_scalar!(

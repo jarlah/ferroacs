@@ -507,3 +507,119 @@ pub async fn delete(pool: &PgPool, id: &DeviceId) -> StorageResult<()> {
     .await?;
     Ok(())
 }
+
+/// Merges reported values into the stored tree without loading it: each reported entry is
+/// merged key-wise into the existing `{v, t, w}` object, so a GPV report keeps the writability
+/// learnt from GetParameterNames.
+pub async fn merge_params(
+    pool: &PgPool,
+    id: &DeviceId,
+    patch: &ParameterTreePatch,
+) -> StorageResult<()> {
+    sqlx::query!(
+        r#"UPDATE devices SET params = params || coalesce((
+               SELECT jsonb_object_agg(e.k, coalesce(params -> e.k, '{"v":""}'::jsonb) || e.v)
+               FROM jsonb_each($2) AS e(k, v)), '{}'::jsonb),
+               updated_at = now()
+           WHERE device_id = $1"#,
+        id as &DeviceId,
+        Json(&patch.0) as _,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A partial update of parameter entries: path -> {v?, t?, w?}.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ParameterTreePatch(pub BTreeMap<ParameterPath, PatchEntry>);
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PatchEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t: Option<ferroacs_model::param::ParamType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub w: Option<bool>,
+}
+
+impl ParameterTreePatch {
+    pub fn value(&mut self, path: ParameterPath, v: String, t: ferroacs_model::param::ParamType) {
+        let e = self.0.entry(path).or_default();
+        e.v = Some(v);
+        e.t = Some(t);
+    }
+
+    pub fn writable(&mut self, path: ParameterPath, w: bool) {
+        self.0.entry(path).or_default().w = Some(w);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// Per-device CPE credentials (digest HA1) by username.
+pub async fn credentials_by_username(
+    pool: &PgPool,
+    username: &str,
+) -> StorageResult<Option<String>> {
+    Ok(sqlx::query_scalar!(
+        "SELECT cpe_digest_ha1 FROM devices WHERE cpe_username = $1 AND cpe_digest_ha1 IS NOT NULL LIMIT 1",
+        username
+    )
+    .fetch_optional(pool)
+    .await?
+    .flatten())
+}
+
+/// Sets per-device CPE credentials (stored as digest HA1) and connection-request credentials.
+pub async fn set_credentials(
+    pool: &PgPool,
+    id: &DeviceId,
+    cpe: Option<(&str, &str)>,
+    connection_request: Option<(&str, &str)>,
+) -> StorageResult<()> {
+    sqlx::query!(
+        "UPDATE devices SET cpe_username = $2, cpe_digest_ha1 = $3, cr_username = $4, cr_password = $5, updated_at = now()
+         WHERE device_id = $1",
+        id as &DeviceId,
+        cpe.map(|c| c.0),
+        cpe.map(|c| c.1),
+        connection_request.map(|c| c.0),
+        connection_request.map(|c| c.1),
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Mutable device state re-read under a row lock (see docs/adr/0017-locking.md).
+#[derive(Debug, Clone)]
+pub struct Locked {
+    pub current_job: Option<CurrentJob>,
+    pub job_history: JobHistory,
+    pub overrides: Values,
+}
+
+/// Locks the device row for the rest of `tx` (`SELECT … FOR UPDATE`) and returns its mutable
+/// state. Lock order everywhere: device row, then job rows.
+pub async fn lock(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &DeviceId,
+) -> StorageResult<Option<Locked>> {
+    Ok(sqlx::query!(
+        r#"SELECT current_job AS "current_job: Json<CurrentJob>", job_history AS "job_history: Json<JobHistory>",
+                  overrides AS "overrides: Json<Values>"
+           FROM devices WHERE device_id = $1 FOR UPDATE"#,
+        id as &DeviceId
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    .map(|r| Locked {
+        current_job: r.current_job.map(|j| j.0),
+        job_history: r.job_history.0,
+        overrides: r.overrides.0,
+    }))
+}

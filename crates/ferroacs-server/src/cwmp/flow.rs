@@ -1,0 +1,394 @@
+//! CWMP provisioning flow: what the ACS sends next, given the session data and the CPE's last
+//! response. All state lives in [`Data`], which is stored in `cwmp_sessions` between POSTs.
+
+use std::collections::VecDeque;
+
+use anyhow::Context as _;
+use ferroacs_cwmp::message::{Download, Envelope, FileType};
+use ferroacs_cwmp::session::{AcsRequest, AcsTurn, CpeResponse, Finished, Session, Stored};
+use ferroacs_model::device::{FileKind, ProvisioningMode};
+use ferroacs_model::ids::{DeviceId, JobId};
+use ferroacs_model::job::{DeviceJobStatus, Expectation, JobKind};
+use ferroacs_model::param::{ObjectPath, ParamType, PathRef};
+use ferroacs_model::provision::{Action, ReadPlan};
+use ferroacs_model::schema::{ParamDef, ParamFlags};
+use ferroacs_storage::devices::Bundle;
+use ferroacs_storage::sessions::SessionId;
+use ferroacs_storage::unit_types;
+use serde::{Deserialize, Serialize};
+
+use crate::app::AppState;
+use crate::provisioning::{self, Finish, Prepared, SessionFacts};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Phase {
+    /// Waiting for the CPE's empty POST.
+    Start,
+    /// GPV outstanding (values or READALL).
+    Reading { read_all: bool },
+    /// GPN outstanding (discovery).
+    Discovering { root: ObjectPath },
+    /// GPV of the whole tree after discovery.
+    DiscoverValues,
+    /// An action is outstanding.
+    Executing { action: Action },
+    /// Device unknown and not registered: end after InformResponse.
+    Rejected,
+}
+
+/// Session data stored with the CWMP typestate.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Data {
+    pub session_id: uuid::Uuid,
+    pub device_id: DeviceId,
+    pub facts: SessionFacts,
+    pub phase: Phase,
+    pub rpcs: u16,
+    pub queue: VecDeque<Action>,
+    pub finish: Finish,
+    /// Values that become effective only if the matching Set succeeds.
+    pub pending_pii: Option<u32>,
+    pub pending_key: Option<ferroacs_model::ids::ParameterKey>,
+    pub pending_verified: bool,
+    pub job: Option<(JobId, JobKind)>,
+    /// The started job has nothing to verify later (parameterkey quirk): OK on success.
+    pub job_ok_on_success: bool,
+    /// Snapshot loaded on Inform (saves a query on the empty POST).
+    pub bundle: Option<Box<Bundle>>,
+}
+
+impl Data {
+    pub fn sid(&self) -> SessionId {
+        SessionId(self.session_id)
+    }
+}
+
+/// What the HTTP layer must do.
+pub enum Next {
+    /// Send this envelope and store the session.
+    Send(Envelope, Stored<Data>),
+    /// Respond 204 and forget the session (already finalized).
+    Done,
+}
+
+async fn prepared(state: &AppState, data: &mut Data) -> anyhow::Result<Option<Prepared>> {
+    if let Some(b) = data.bundle.take() {
+        let unit_type = state
+            .unit_types
+            .get(&state.pool, b.unit_type_id, b.unit_type_version)
+            .await?;
+        return Ok(Some(Prepared {
+            bundle: *b,
+            unit_type,
+        }));
+    }
+    provisioning::prepare(state, &data.device_id).await
+}
+
+fn send(s: Session<AcsTurn, Data>, req: AcsRequest) -> Next {
+    let (mut s, env) = s.send(req);
+    s.data.rpcs += 1;
+    Next::Send(env, s.store())
+}
+
+async fn finish(
+    state: &AppState,
+    s: Session<AcsTurn, Data>,
+    p: Option<&Prepared>,
+) -> anyhow::Result<Next> {
+    let Finished { data } = s.finish();
+    let Some(p) = p else {
+        // Unknown device: just drop the session row.
+        let mut tx = state.pool.begin().await?;
+        ferroacs_storage::sessions::delete(&mut tx, data.sid()).await?;
+        tx.commit().await?;
+        return Ok(Next::Done);
+    };
+    let sid = data.sid();
+    let mut f = data.finish;
+    f.rpcs = data.rpcs;
+    if f.outcome.is_empty() {
+        f.outcome = "up_to_date".into();
+    }
+    provisioning::finalize(state, p, &data.facts, Some(sid), f, "cwmp").await?;
+    Ok(Next::Done)
+}
+
+/// Starts or continues the ACS's turn.
+pub async fn step(
+    state: &AppState,
+    mut s: Session<AcsTurn, Data>,
+    resp: Option<CpeResponse>,
+) -> anyhow::Result<Next> {
+    if matches!(s.data.phase, Phase::Rejected) {
+        return finish(state, s, None).await;
+    }
+    let Some(mut p) = prepared(state, &mut s.data).await? else {
+        return finish(state, s, None).await;
+    };
+    let phase = std::mem::replace(&mut s.data.phase, Phase::Start);
+    match (phase, resp) {
+        (Phase::Start, _) => {
+            let plan = provisioning::read_plan(state, &p, &s.data.facts).await?;
+            match plan {
+                ReadPlan::Nothing => run_decision(state, s, p).await,
+                ReadPlan::Values { paths } => {
+                    s.data.phase = Phase::Reading { read_all: false };
+                    Ok(send(s, AcsRequest::GetParameterValues { names: paths }))
+                }
+                ReadPlan::ReadAll { root } => {
+                    s.data.phase = Phase::Reading { read_all: true };
+                    Ok(send(
+                        s,
+                        AcsRequest::GetParameterValues {
+                            names: vec![PathRef::Object(root)],
+                        },
+                    ))
+                }
+                ReadPlan::Discover { root } => {
+                    s.data.phase = Phase::Discovering { root: root.clone() };
+                    Ok(send(
+                        s,
+                        AcsRequest::GetParameterNames {
+                            path: Some(root),
+                            next_level: false,
+                        },
+                    ))
+                }
+            }
+        }
+        (Phase::Reading { read_all }, Some(CpeResponse::GetParameterValues(values))) => {
+            provisioning::merge_values(
+                state,
+                &s.data.device_id,
+                values.into_iter().map(|v| (v.path, v.value, v.ty)),
+                [],
+            )
+            .await?;
+            if read_all {
+                s.data.finish.outcome = "read".into();
+                return finish(state, s, Some(&p)).await;
+            }
+            run_decision(state, s, p).await
+        }
+        (Phase::Reading { .. } | Phase::DiscoverValues, Some(CpeResponse::Fault(f))) => {
+            s.data.finish.error =
+                Some(format!("GetParameterValues fault {}: {}", f.code, f.string));
+            run_decision(state, s, p).await
+        }
+        (Phase::Discovering { root }, Some(CpeResponse::GetParameterNames(names))) => {
+            let writable = names.into_iter().filter_map(|i| match i.path {
+                PathRef::Parameter(p) => Some((p, i.writable)),
+                PathRef::Object(_) => None,
+            });
+            provisioning::merge_values(state, &s.data.device_id, [], writable).await?;
+            s.data.phase = Phase::DiscoverValues;
+            Ok(send(
+                s,
+                AcsRequest::GetParameterValues {
+                    names: vec![PathRef::Object(root)],
+                },
+            ))
+        }
+        (Phase::Discovering { .. }, Some(CpeResponse::Fault(f))) => {
+            s.data.finish.error = Some(format!("GetParameterNames fault {}: {}", f.code, f.string));
+            s.data.finish.clear_discover = true;
+            run_decision(state, s, p).await
+        }
+        (Phase::DiscoverValues, Some(CpeResponse::GetParameterValues(values))) => {
+            provisioning::merge_values(
+                state,
+                &s.data.device_id,
+                values.into_iter().map(|v| (v.path, v.value, v.ty)),
+                [],
+            )
+            .await?;
+            s.data.finish.clear_discover = true;
+            populate_schema(state, &mut p).await?;
+            run_decision(state, s, p).await
+        }
+        (Phase::Executing { action }, Some(r)) => {
+            on_action_result(&mut s.data, &action, r);
+            next_action(state, s, &p).await
+        }
+        (phase, r) => {
+            s.data.finish.error = Some(format!("unexpected response {r:?} in phase {phase:?}"));
+            finish(state, s, Some(&p)).await
+        }
+    }
+}
+
+/// Creates unit type parameter definitions from a discovered tree if the unit type has none
+/// (FreeACS discovery mode): writable → RW, else R.
+async fn populate_schema(state: &AppState, p: &mut Prepared) -> anyhow::Result<()> {
+    if !p.unit_type.schema.is_empty() {
+        return Ok(());
+    }
+    let tree = ferroacs_storage::devices::load_params(&state.pool, &p.bundle.device_id).await?;
+    let defs: Vec<ParamDef> = tree
+        .iter()
+        .map(|(path, e)| ParamDef {
+            path: path.clone(),
+            ty: e.t,
+            flags: if e.w == Some(true) {
+                ParamFlags::READ_WRITE
+            } else {
+                ParamFlags::READ_ONLY
+            },
+            constraint: None,
+        })
+        .collect();
+    unit_types::upsert_params(&state.pool, p.bundle.unit_type_id, &defs).await?;
+    tracing::info!(unit_type = %p.bundle.unit_type_id, params = defs.len(), "unit type schema discovered");
+    Ok(())
+}
+
+async fn run_decision(
+    state: &AppState,
+    mut s: Session<AcsTurn, Data>,
+    mut p: Prepared,
+) -> anyhow::Result<Next> {
+    let planned = provisioning::decide(state, &mut p, &s.data.facts)
+        .await
+        .context("provisioning decision")?;
+    let d = planned.decision;
+    let data = &mut s.data;
+    data.finish.outcome = d.outcome.as_str().to_owned();
+    data.finish.clear_pending_action |= d.clear_pending_action;
+    data.finish.samples = provisioning::always_read_samples(&p, &planned.params);
+    data.finish.no_job_ran = planned.job.is_none();
+    if let Some(task) = &d.start_task {
+        if task.job_id.is_none() {
+            data.finish.device_task = Some(Some(task.clone()));
+        }
+        data.job_ok_on_success = task.job_id.is_some() && task.expect == Expectation::Nothing;
+    }
+    data.job = planned.job.map(|(id, kind, _)| (id, kind));
+    data.finish.job = data.job.map(|(id, _)| id);
+    data.pending_pii = d.set_periodic_interval;
+    data.pending_key = d.applied_key_on_success;
+    data.pending_verified = d.verified;
+    if d.actions.is_empty() {
+        data.finish.verified = d.verified;
+        data.finish.applied_key = data.pending_key.take();
+    }
+    data.queue = d.actions.into();
+    if p.bundle.mode == ProvisioningMode::ReadAll {
+        data.queue.clear();
+    }
+    next_action(state, s, &p).await
+}
+
+fn on_action_result(data: &mut Data, action: &Action, r: CpeResponse) {
+    let fail = |data: &mut Data, msg: String| {
+        tracing::warn!(device = %data.device_id, %msg, "action failed");
+        if let Some((id, _)) = data.job {
+            data.finish
+                .job_results
+                .push((id, DeviceJobStatus::ConfirmedFailed, Some(msg.clone())));
+        }
+        if data.finish.device_task.is_some() {
+            data.finish.device_task = Some(None);
+        }
+        data.finish.error = Some(msg);
+        data.queue.clear();
+    };
+    match (action, r) {
+        (Action::Set { .. }, CpeResponse::SetParameterValues { status }) => {
+            if status == 1 {
+                tracing::info!(device = %data.device_id, "SPV status 1: applied after reboot (SD-08)");
+            }
+            if let Some(pii) = data.pending_pii.take() {
+                data.finish.periodic_interval = Some(pii);
+            }
+            if let Some(k) = data.pending_key.take() {
+                data.finish.applied_key = Some(k);
+            }
+            data.finish.verified |= data.pending_verified;
+            if data.job_ok_on_success {
+                if let Some((id, JobKind::Config)) = data.job {
+                    data.finish
+                        .job_results
+                        .push((id, DeviceJobStatus::CompletedOk, None));
+                }
+            }
+        }
+        (Action::Download { .. }, CpeResponse::Download { status }) => {
+            // 0 = done, 1 = TransferComplete follows later (SD-19); either way await evidence.
+            tracing::debug!(device = %data.device_id, status, "download accepted");
+        }
+        (Action::Reboot { .. }, CpeResponse::Reboot)
+        | (Action::FactoryReset, CpeResponse::FactoryReset) => {}
+        (_, CpeResponse::Fault(f)) => {
+            let detail: Vec<String> = f
+                .spv_faults
+                .iter()
+                .map(|s| format!("{} {} {}", s.name, s.code, s.string))
+                .collect();
+            let mut msg = format!("fault {}: {}", f.code, f.string);
+            if !detail.is_empty() {
+                msg.push_str(&format!(" [{}]", detail.join("; ")));
+            }
+            fail(data, msg);
+        }
+        (a, r) => fail(data, format!("unexpected response {r:?} to {a:?}")),
+    }
+}
+
+fn download_request(
+    state: &AppState,
+    file: &ferroacs_model::device::FileRef,
+    ck: &ferroacs_model::ids::CommandKey,
+) -> AcsRequest {
+    let base = state.config.public_url.trim_end_matches('/');
+    let (username, password) = if state.config.cwmp.file_auth {
+        (
+            state.config.cwmp.username.clone().unwrap_or_default(),
+            state.config.cwmp.password.clone().unwrap_or_default(),
+        )
+    } else {
+        (String::new(), String::new())
+    };
+    AcsRequest::Download(Download {
+        command_key: ck.clone(),
+        file_type: match file.kind {
+            FileKind::Firmware => FileType::Firmware,
+            FileKind::VendorConfig => FileType::VendorConfig,
+            FileKind::Misc => FileType::Other("X 000000 Misc".into()),
+        },
+        url: format!("{base}/{}", file.url_path),
+        username,
+        password,
+        file_size: file.size,
+        target_file_name: file.target_name.clone().unwrap_or_default(),
+        delay_seconds: 0,
+        success_url: String::new(),
+        failure_url: String::new(),
+    })
+}
+
+async fn next_action(
+    state: &AppState,
+    mut s: Session<AcsTurn, Data>,
+    p: &Prepared,
+) -> anyhow::Result<Next> {
+    let Some(action) = s.data.queue.pop_front() else {
+        return finish(state, s, Some(p)).await;
+    };
+    let req = match &action {
+        Action::Set { values, key } => AcsRequest::SetParameterValues {
+            values: values.clone(),
+            key: key.clone(),
+        },
+        Action::Download { file, command_key } => download_request(state, file, command_key),
+        Action::Reboot { command_key } => AcsRequest::Reboot {
+            command_key: command_key.clone(),
+        },
+        Action::FactoryReset => AcsRequest::FactoryReset,
+    };
+    s.data.phase = Phase::Executing { action };
+    Ok(send(s, req))
+}
+
+/// Unused-type guard so `ParamType` stays imported for schema discovery.
+const _: ParamType = ParamType::String;
