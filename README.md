@@ -18,8 +18,7 @@ Broadband Forum specifications before anything was carried over.
 
 > **Status: under active development.** The provisioning core works end to end and is tested:
 > CWMP and USP over WebSocket and MQTT, jobs with staged rollout, connection requests including
-> STUN/TR-111, syslog, triggers, heartbeats and rules. Not built yet: the REST API, the CLI, the
-> web UI, reports and the load-test results. See [docs/PROGRESS.md](docs/PROGRESS.md) and the
+> STUN/TR-111, syslog, triggers, heartbeats and rules. The REST API (`/api/v1`) and CLI are in. Not built yet: the web UI, reports and the load-test results. See [docs/PROGRESS.md](docs/PROGRESS.md) and the
 > feature inventory in [docs/PARITY.md](docs/PARITY.md).
 
 ## Self-hosting
@@ -82,6 +81,7 @@ from = "acs@example.com"
 | `POST /cwmp` (alias `/tr069`) | TR-069 ACS URL |
 | `GET /usp` | USP WebSocket MTP (`v1.usp`) |
 | `GET /files/{id}/{name}` | Firmware and config files for Download |
+| `/api/v1/…` | REST API (token, Basic, or UI session); first admin from `FERROACS_ADMIN_PASSWORD` |
 | `GET /healthz`, `/readyz` | Liveness, readiness (DB) |
 | UDP 3478 | STUN (TR-111) |
 | UDP 514 | Syslog |
@@ -122,6 +122,7 @@ cargo run --release -p ferroacs-sim -- load --devices 100000 --rate 116 --durati
 | [`ferroacs-rules`](crates/ferroacs-rules) | Typed, total provisioning rule DSL |
 | [`ferroacs-jobs`](crates/ferroacs-jobs) | Job scheduler: staged rollout, stop rules, timeouts |
 | [`ferroacs-server`](crates/ferroacs-server) | The server binary (axum/tokio) |
+| [`ferroacs-cli`](crates/ferroacs-cli) | `ferroacs` command-line client over the REST API (replaces the FreeACS shell) |
 | [`ferroacs-sim`](crates/ferroacs-sim) | TR-069 CPE and USP agent simulator, load generator |
 
 Design decisions are recorded as ADRs in [docs/adr/](docs/adr).

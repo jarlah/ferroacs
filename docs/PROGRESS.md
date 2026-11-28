@@ -47,8 +47,8 @@ Last fix: SD-30 (USP firmware verification race). Test settle window widened for
 `e2e_usp` (it was flaky only under full-suite load) — re-run the suite ~5x to confirm.
 
 ## Next
-1. Confirm `e2e_usp` stability; USP golden tests (encoded request bytes).
-2. REST API `/api/v1` (+ auth: users, permissions, API tokens) and `ferroacs-cli`.
+1. USP golden tests (encoded request bytes). (e2e_usp confirmed stable: 5/5 full runs.)
+2. DONE: REST API `/api/v1` with users/roles/scopes/tokens/UI login, and `ferroacs-cli` (e2e_api, e2e_cli).
 3. Leptos UI (design system, all pages in PARITY §13), checked at phone/tablet/desktop.
 4. Reports: device/group count snapshots worker, report queries over caggs.
 5. Nodes table heartbeat + /metrics; retention worker for TSL-less installs.

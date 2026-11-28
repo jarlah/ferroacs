@@ -1,0 +1,727 @@
+//! `ferroacs` command-line client over the REST API (ADR-0014). FreeACS shell commands map to
+//! `ferroacs <noun> <verb>`, see docs/PARITY.md §12.
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use anyhow::{Context as _, bail};
+use clap::{Parser, Subcommand};
+use serde_json::{Value, json};
+
+#[derive(Parser, Debug)]
+#[command(name = "ferroacs", version, about = "ferroacs ACS command-line client")]
+pub struct Cli {
+    /// Base URL of the ferroacs server.
+    #[arg(
+        long,
+        env = "FERROACS_URL",
+        default_value = "http://127.0.0.1:8080",
+        global = true
+    )]
+    pub url: String,
+    /// API token (see `ferroacs token create`).
+    #[arg(long, env = "FERROACS_TOKEN", global = true, hide_env_values = true)]
+    pub token: Option<String>,
+    /// Username for HTTP Basic (instead of a token).
+    #[arg(long, env = "FERROACS_USER", global = true)]
+    pub user: Option<String>,
+    #[arg(long, env = "FERROACS_PASSWORD", global = true, hide_env_values = true)]
+    pub password: Option<String>,
+    /// Print raw JSON.
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub cmd: Cmd,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Cmd {
+    /// Server status (FreeACS `dbinfo`).
+    Status,
+    /// The authenticated user (FreeACS `userinfo`).
+    Whoami,
+    #[command(subcommand, name = "unit-type")]
+    UnitType(UnitTypeCmd),
+    #[command(subcommand)]
+    Profile(ProfileCmd),
+    #[command(subcommand)]
+    Group(GroupCmd),
+    #[command(subcommand)]
+    Device(DeviceCmd),
+    #[command(subcommand)]
+    Job(JobCmd),
+    #[command(subcommand)]
+    File(FileCmd),
+    #[command(subcommand)]
+    Syslog(SyslogCmd),
+    /// Syslog events, heartbeats and triggers of a unit type.
+    #[command(subcommand)]
+    Event(DefCmd),
+    #[command(subcommand)]
+    Heartbeat(DefCmd),
+    #[command(subcommand)]
+    Trigger(DefCmd),
+    #[command(subcommand)]
+    User(UserCmd),
+    #[command(subcommand)]
+    Token(TokenCmd),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum UnitTypeCmd {
+    List,
+    Show {
+        id: i64,
+    },
+    Create {
+        name: String,
+        #[arg(long, default_value = "cwmp")]
+        protocol: String,
+        #[arg(long, default_value = "")]
+        vendor: String,
+    },
+    Delete {
+        id: i64,
+        #[arg(long)]
+        cascade: bool,
+    },
+    /// Unit type, parameters, profiles and groups as JSON (FreeACS `unittypeexport`).
+    Export {
+        id: i64,
+    },
+    /// Define a parameter (FreeACS `setparam` in unittype context).
+    SetParam {
+        id: i64,
+        path: String,
+        #[arg(long, default_value = "string")]
+        r#type: String,
+        #[arg(long, default_value = "RW")]
+        flags: String,
+    },
+    DelParam {
+        id: i64,
+        path: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProfileCmd {
+    List {
+        unit_type: i64,
+    },
+    Show {
+        id: i64,
+    },
+    Create {
+        unit_type: i64,
+        name: String,
+    },
+    SetParam {
+        id: i64,
+        path: String,
+        value: String,
+        #[arg(long, default_value = "string")]
+        r#type: String,
+    },
+    DelParam {
+        id: i64,
+        path: String,
+    },
+    /// Replace the profile's rules with the contents of a file (validated by the server).
+    SetRules {
+        id: i64,
+        file: PathBuf,
+    },
+    Delete {
+        id: i64,
+    },
+    /// Delete every device of the profile (FreeACS `delallunits`).
+    DeleteDevices {
+        id: i64,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GroupCmd {
+    List {
+        unit_type: i64,
+    },
+    /// Group with its device count (FreeACS `count`).
+    Show {
+        id: i64,
+    },
+    /// Create a group; `--filter` is a JSON array of conditions.
+    Create {
+        unit_type: i64,
+        name: String,
+        #[arg(long)]
+        parent: Option<i64>,
+        #[arg(long, default_value = "[]")]
+        filter: String,
+    },
+    Delete {
+        id: i64,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DeviceCmd {
+    List {
+        #[arg(long)]
+        unit_type: Option<i64>,
+        #[arg(long)]
+        profile: Option<i64>,
+        #[arg(long)]
+        group: Option<i64>,
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: i64,
+    },
+    Show {
+        id: String,
+    },
+    /// The reported parameter tree (FreeACS `listallparams`).
+    Params {
+        id: String,
+    },
+    /// Device-level desired value (FreeACS `setparam` in unit context).
+    SetParam {
+        id: String,
+        path: String,
+        value: String,
+        #[arg(long, default_value = "string")]
+        r#type: String,
+    },
+    /// Remove one override, or `*` for all (FreeACS `delallparams`).
+    DelParam {
+        id: String,
+        path: String,
+    },
+    Kick {
+        id: String,
+    },
+    Reboot {
+        id: String,
+    },
+    FactoryReset {
+        id: String,
+    },
+    /// READALL mode (FreeACS `readall`).
+    Readall {
+        id: String,
+    },
+    /// Back to REGULAR mode (FreeACS `regular`).
+    Regular {
+        id: String,
+    },
+    /// Rediscover the parameter tree next session.
+    Discover {
+        id: String,
+    },
+    /// Move to another profile (FreeACS `moveunit`).
+    Move {
+        id: String,
+        profile: i64,
+    },
+    Syslog {
+        id: String,
+    },
+    Delete {
+        id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum JobCmd {
+    List {
+        unit_type: i64,
+    },
+    Show {
+        id: i64,
+    },
+    /// Create from a JSON file (see the API's JobInput).
+    Create {
+        unit_type: i64,
+        file: PathBuf,
+    },
+    Start {
+        id: i64,
+    },
+    Pause {
+        id: i64,
+    },
+    Finish {
+        id: i64,
+    },
+    /// Per-device results (FreeACS `listfailedunits` with `--status`).
+    Devices {
+        id: i64,
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// Let failed devices run again (FreeACS `delfailedunits`).
+    RetryFailed {
+        id: i64,
+    },
+    Delete {
+        id: i64,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FileCmd {
+    List {
+        unit_type: i64,
+    },
+    Upload {
+        unit_type: i64,
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "firmware")]
+        kind: String,
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// FreeACS `exportfile`.
+    Download {
+        id: i64,
+        out: PathBuf,
+    },
+    Delete {
+        id: i64,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SyslogCmd {
+    Search {
+        #[arg(long)]
+        unit_type: Option<i64>,
+        #[arg(long)]
+        device: Option<String>,
+        #[arg(long)]
+        contains: Option<String>,
+        #[arg(long)]
+        max_severity: Option<i16>,
+        #[arg(long)]
+        event: Option<i32>,
+        #[arg(long, default_value_t = 100)]
+        limit: i64,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DefCmd {
+    List {
+        unit_type: i64,
+    },
+    /// Create from a JSON file.
+    Create {
+        unit_type: i64,
+        file: PathBuf,
+    },
+    Delete {
+        unit_type: i64,
+        id: i64,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum UserCmd {
+    List,
+    Create {
+        username: String,
+        #[arg(long)]
+        password: String,
+        #[arg(long, default_value = "operator")]
+        role: String,
+    },
+    Delete {
+        id: i64,
+    },
+    Perms {
+        id: i64,
+    },
+    /// Grant a unit type, optionally narrowed to a profile (FreeACS `setperm`).
+    Grant {
+        id: i64,
+        unit_type: i64,
+        #[arg(long)]
+        profile: Option<i64>,
+    },
+    Revoke {
+        id: i64,
+        permission: i64,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TokenCmd {
+    List,
+    /// Create a token; `--raw` prints only the secret.
+    Create {
+        name: String,
+        #[arg(long)]
+        days: Option<i64>,
+        #[arg(long)]
+        raw: bool,
+    },
+    Delete {
+        id: i64,
+    },
+}
+
+struct Api {
+    base: String,
+    http: reqwest::Client,
+    token: Option<String>,
+    basic: Option<(String, String)>,
+}
+
+impl Api {
+    fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        let r = self.http.request(
+            m,
+            format!("{}/api/v1{path}", self.base.trim_end_matches('/')),
+        );
+        match (&self.token, &self.basic) {
+            (Some(t), _) => r.bearer_auth(t),
+            (None, Some((u, p))) => r.basic_auth(u, Some(p)),
+            (None, None) => r,
+        }
+    }
+
+    async fn send(&self, r: reqwest::RequestBuilder) -> anyhow::Result<Value> {
+        let resp = r.send().await.context("request failed")?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        if !status.is_success() {
+            let msg = v
+                .get("error")
+                .and_then(Value::as_str)
+                .map_or_else(|| v.to_string(), str::to_owned);
+            bail!("{status}: {msg}");
+        }
+        Ok(v)
+    }
+
+    async fn get(&self, path: &str) -> anyhow::Result<Value> {
+        self.send(self.req(reqwest::Method::GET, path)).await
+    }
+    async fn post(&self, path: &str, body: &Value) -> anyhow::Result<Value> {
+        self.send(self.req(reqwest::Method::POST, path).json(body))
+            .await
+    }
+    async fn put(&self, path: &str, body: &Value) -> anyhow::Result<Value> {
+        self.send(self.req(reqwest::Method::PUT, path).json(body))
+            .await
+    }
+    async fn delete(&self, path: &str) -> anyhow::Result<Value> {
+        self.send(self.req(reqwest::Method::DELETE, path)).await
+    }
+}
+
+/// Encodes a value for a URL path segment.
+fn seg(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            o.push(char::from(b));
+        } else {
+            let _ = write!(o, "%{b:02X}");
+        }
+    }
+    o
+}
+
+fn read_json(path: &PathBuf) -> anyhow::Result<Value> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// Renders arrays of objects as aligned columns, everything else as pretty JSON.
+pub fn render(v: &Value, as_json: bool) -> String {
+    if as_json {
+        return serde_json::to_string_pretty(v).unwrap_or_default();
+    }
+    let Some(rows) = v.as_array().filter(|a| a.iter().all(Value::is_object)) else {
+        return serde_json::to_string_pretty(v).unwrap_or_default();
+    };
+    if rows.is_empty() {
+        return "(none)".into();
+    }
+    let cols: Vec<String> = rows[0]
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .filter(|(_, v)| !v.is_object() && !v.is_array())
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let cell = |r: &Value, c: &str| match &r[c] {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let widths: Vec<usize> = cols
+        .iter()
+        .map(|c| {
+            rows.iter()
+                .map(|r| cell(r, c).chars().count())
+                .max()
+                .unwrap_or(0)
+                .max(c.len())
+                .min(48)
+        })
+        .collect();
+    let mut out = String::new();
+    for (c, w) in cols.iter().zip(&widths) {
+        let _ = write!(out, "{c:<w$}  ");
+    }
+    out.push('\n');
+    for r in rows {
+        for (c, w) in cols.iter().zip(&widths) {
+            let v: String = cell(r, c).chars().take(*w).collect();
+            let _ = write!(out, "{v:<w$}  ");
+        }
+        out.push('\n');
+    }
+    out.trim_end().to_owned()
+}
+
+fn typed(ty: &str, v: &str) -> Value {
+    json!({ "t": ty, "v": v })
+}
+
+/// Runs a parsed command and returns what to print.
+#[allow(clippy::too_many_lines)]
+pub async fn run(cli: Cli) -> anyhow::Result<String> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let api = Api {
+        base: cli.url.clone(),
+        http: reqwest::Client::builder().build()?,
+        token: cli.token.clone(),
+        basic: cli
+            .user
+            .clone()
+            .map(|u| (u, cli.password.clone().unwrap_or_default())),
+    };
+    let v = match cli.cmd {
+        Cmd::Status => api.get("/status").await?,
+        Cmd::Whoami => api.get("/whoami").await?,
+        Cmd::UnitType(c) => match c {
+            UnitTypeCmd::List => api.get("/unit-types").await?,
+            UnitTypeCmd::Show { id } => api.get(&format!("/unit-types/{id}")).await?,
+            UnitTypeCmd::Export { id } => api.get(&format!("/unit-types/{id}/export")).await?,
+            UnitTypeCmd::Create { name, protocol, vendor } => {
+                api.post("/unit-types", &json!({"name": name, "vendor": vendor, "description": "", "protocol": protocol})).await?
+            }
+            UnitTypeCmd::Delete { id, cascade } => api.delete(&format!("/unit-types/{id}?cascade={cascade}")).await?,
+            UnitTypeCmd::SetParam { id, path, r#type, flags } => {
+                api.put(&format!("/unit-types/{id}/params"), &json!([{"path": path, "ty": r#type, "flags": flags}])).await?
+            }
+            UnitTypeCmd::DelParam { id, path } => api.delete(&format!("/unit-types/{id}/params/{}", seg(&path))).await?,
+        },
+        Cmd::Profile(c) => match c {
+            ProfileCmd::List { unit_type } => api.get(&format!("/unit-types/{unit_type}/profiles")).await?,
+            ProfileCmd::Show { id } => api.get(&format!("/profiles/{id}")).await?,
+            ProfileCmd::Create { unit_type, name } => api.post(&format!("/unit-types/{unit_type}/profiles"), &json!({"name": name})).await?,
+            ProfileCmd::SetParam { id, path, value, r#type } => {
+                api.put(&format!("/profiles/{id}/params/{}", seg(&path)), &typed(&r#type, &value)).await?
+            }
+            ProfileCmd::DelParam { id, path } => api.delete(&format!("/profiles/{id}/params/{}", seg(&path))).await?,
+            ProfileCmd::SetRules { id, file } => {
+                let mut p = api.get(&format!("/profiles/{id}")).await?;
+                p["rules"] = Value::String(std::fs::read_to_string(&file)?);
+                api.put(&format!("/profiles/{id}"), &p).await?
+            }
+            ProfileCmd::Delete { id } => api.delete(&format!("/profiles/{id}")).await?,
+            ProfileCmd::DeleteDevices { id } => api.delete(&format!("/profiles/{id}/devices")).await?,
+        },
+        Cmd::Group(c) => match c {
+            GroupCmd::List { unit_type } => api.get(&format!("/unit-types/{unit_type}/groups")).await?,
+            GroupCmd::Show { id } => api.get(&format!("/groups/{id}")).await?,
+            GroupCmd::Create { unit_type, name, parent, filter } => {
+                let filter: Value = serde_json::from_str(&filter).context("--filter must be JSON")?;
+                api.post(
+                    &format!("/unit-types/{unit_type}/groups"),
+                    &json!({"name": name, "description": "", "parent_id": parent, "profile_id": null, "filter": filter}),
+                )
+                .await?
+            }
+            GroupCmd::Delete { id } => api.delete(&format!("/groups/{id}")).await?,
+        },
+        Cmd::Device(c) => {
+            match c {
+                DeviceCmd::List { unit_type, profile, group, search, limit } => {
+                    let mut q = format!("/devices?limit={limit}");
+                    for (k, v) in [("unit_type", unit_type), ("profile", profile), ("group", group)] {
+                        if let Some(v) = v {
+                            let _ = write!(q, "&{k}={v}");
+                        }
+                    }
+                    if let Some(s) = search {
+                        let _ = write!(q, "&search={}", seg(&s));
+                    }
+                    api.get(&q).await?
+                }
+                DeviceCmd::Show { id } => api.get(&format!("/devices/{}", seg(&id))).await?,
+                DeviceCmd::Params { id } => {
+                    let d = api.get(&format!("/devices/{}", seg(&id))).await?;
+                    let rows: Vec<Value> = d["params"]
+                        .as_object()
+                        .map(|o| o.iter().map(|(k, v)| json!({"path": k, "value": v["v"], "type": v["t"]})).collect())
+                        .unwrap_or_default();
+                    Value::Array(rows)
+                }
+                DeviceCmd::SetParam { id, path, value, r#type } => {
+                    api.put(&format!("/devices/{}/overrides/{}", seg(&id), seg(&path)), &typed(&r#type, &value)).await?
+                }
+                DeviceCmd::DelParam { id, path } => api.delete(&format!("/devices/{}/overrides/{}", seg(&id), seg(&path))).await?,
+                DeviceCmd::Kick { id } => api.post(&format!("/devices/{}/kick", seg(&id)), &json!({})).await?,
+                DeviceCmd::Reboot { id } => api.post(&format!("/devices/{}/action", seg(&id)), &json!({"action": "reboot"})).await?,
+                DeviceCmd::FactoryReset { id } => api.post(&format!("/devices/{}/action", seg(&id)), &json!({"action": "factory_reset"})).await?,
+                DeviceCmd::Readall { id } => api.post(&format!("/devices/{}/action", seg(&id)), &json!({"action": "mode", "mode": "read_all"})).await?,
+                DeviceCmd::Regular { id } => api.post(&format!("/devices/{}/action", seg(&id)), &json!({"action": "mode", "mode": "regular"})).await?,
+                DeviceCmd::Discover { id } => api.post(&format!("/devices/{}/action", seg(&id)), &json!({"action": "discover"})).await?,
+                DeviceCmd::Move { id, profile } => {
+                    api.post(&format!("/devices/{}/action", seg(&id)), &json!({"action": "move", "profile_id": profile})).await?
+                }
+                DeviceCmd::Syslog { id } => api.get(&format!("/devices/{}/syslog", seg(&id))).await?,
+                DeviceCmd::Delete { id } => api.delete(&format!("/devices/{}", seg(&id))).await?,
+            }
+        }
+        Cmd::Job(c) => match c {
+            JobCmd::List { unit_type } => api.get(&format!("/unit-types/{unit_type}/jobs")).await?,
+            JobCmd::Show { id } => api.get(&format!("/jobs/{id}")).await?,
+            JobCmd::Create { unit_type, file } => api.post(&format!("/unit-types/{unit_type}/jobs"), &read_json(&file)?).await?,
+            JobCmd::Start { id } => api.post(&format!("/jobs/{id}/status"), &json!({"status": "started"})).await?,
+            JobCmd::Pause { id } => api.post(&format!("/jobs/{id}/status"), &json!({"status": "paused"})).await?,
+            JobCmd::Finish { id } => api.post(&format!("/jobs/{id}/status"), &json!({"status": "completed"})).await?,
+            JobCmd::Devices { id, status } => {
+                let q = status.map(|s| format!("?status={s}")).unwrap_or_default();
+                api.get(&format!("/jobs/{id}/devices{q}")).await?
+            }
+            JobCmd::RetryFailed { id } => api.post(&format!("/jobs/{id}/retry-failed"), &json!({})).await?,
+            JobCmd::Delete { id } => api.delete(&format!("/jobs/{id}")).await?,
+        },
+        Cmd::File(c) => match c {
+            FileCmd::List { unit_type } => api.get(&format!("/unit-types/{unit_type}/files")).await?,
+            FileCmd::Upload { unit_type, path, name, kind, version } => {
+                let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                let name = name.unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                let mut q = format!("?name={}&kind={kind}", seg(&name));
+                if let Some(v) = version {
+                    let _ = write!(q, "&version={}", seg(&v));
+                }
+                api.send(api.req(reqwest::Method::POST, &format!("/unit-types/{unit_type}/files{q}")).body(bytes)).await?
+            }
+            FileCmd::Download { id, out } => {
+                let resp = api.req(reqwest::Method::GET, &format!("/files/{id}")).send().await?;
+                if !resp.status().is_success() {
+                    bail!("{}", resp.status());
+                }
+                let bytes = resp.bytes().await?;
+                std::fs::write(&out, &bytes)?;
+                json!({"written": out.display().to_string(), "bytes": bytes.len()})
+            }
+            FileCmd::Delete { id } => api.delete(&format!("/files/{id}")).await?,
+        },
+        Cmd::Syslog(SyslogCmd::Search { unit_type, device, contains, max_severity, event, limit }) => {
+            let mut q = format!("/syslog?limit={limit}");
+            if let Some(v) = unit_type {
+                let _ = write!(q, "&unit_type={v}");
+            }
+            if let Some(v) = device {
+                let _ = write!(q, "&device_id={}", seg(&v));
+            }
+            if let Some(v) = contains {
+                let _ = write!(q, "&contains={}", seg(&v));
+            }
+            if let Some(v) = max_severity {
+                let _ = write!(q, "&max_severity={v}");
+            }
+            if let Some(v) = event {
+                let _ = write!(q, "&event_no={v}");
+            }
+            api.get(&q).await?
+        }
+        Cmd::Event(c) => def(&api, "syslog-events", c).await?,
+        Cmd::Heartbeat(c) => def(&api, "heartbeats", c).await?,
+        Cmd::Trigger(c) => def(&api, "triggers", c).await?,
+        Cmd::User(c) => match c {
+            UserCmd::List => api.get("/users").await?,
+            UserCmd::Create { username, password, role } => {
+                api.post("/users", &json!({"username": username, "password": password, "role": role})).await?
+            }
+            UserCmd::Delete { id } => api.delete(&format!("/users/{id}")).await?,
+            UserCmd::Perms { id } => api.get(&format!("/users/{id}/permissions")).await?,
+            UserCmd::Grant { id, unit_type, profile } => {
+                api.post(&format!("/users/{id}/permissions"), &json!({"unit_type_id": unit_type, "profile_id": profile})).await?
+            }
+            UserCmd::Revoke { id, permission } => api.delete(&format!("/users/{id}/permissions/{permission}")).await?,
+        },
+        Cmd::Token(c) => match c {
+            TokenCmd::List => api.get("/tokens").await?,
+            TokenCmd::Create { name, days, raw } => {
+                let v = api.post("/tokens", &json!({"name": name, "days": days})).await?;
+                if raw {
+                    return Ok(v["token"].as_str().unwrap_or_default().to_owned());
+                }
+                v
+            }
+            TokenCmd::Delete { id } => api.delete(&format!("/tokens/{id}")).await?,
+        },
+    };
+    Ok(render(&v, cli.json))
+}
+
+async fn def(api: &Api, kind: &str, c: DefCmd) -> anyhow::Result<Value> {
+    match c {
+        DefCmd::List { unit_type } => api.get(&format!("/unit-types/{unit_type}/{kind}")).await,
+        DefCmd::Create { unit_type, file } => {
+            api.post(
+                &format!("/unit-types/{unit_type}/{kind}"),
+                &read_json(&file)?,
+            )
+            .await
+        }
+        DefCmd::Delete { unit_type, id } => {
+            api.delete(&format!("/unit-types/{unit_type}/{kind}/{id}"))
+                .await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segments_and_tables() {
+        assert_eq!(seg("os::00D09E-SN 1"), "os%3A%3A00D09E-SN%201");
+        let t = render(
+            &json!([{"id": 1, "name": "a"}, {"id": 22, "name": "bb"}]),
+            false,
+        );
+        assert_eq!(t.lines().count(), 3);
+        assert!(t.starts_with("id"));
+        assert_eq!(render(&json!([]), false), "(none)");
+        Cli::try_parse_from([
+            "ferroacs",
+            "device",
+            "set-param",
+            "x",
+            "Device.A.B",
+            "1",
+            "--type",
+            "unsignedInt",
+        ])
+        .unwrap();
+    }
+}

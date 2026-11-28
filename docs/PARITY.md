@@ -192,19 +192,19 @@ pipelines replace shell variables.
 | ID | Old commands | ferroacs-cli | Status |
 |----|--------------|--------------|--------|
 | SH-01 | generic: cat, echo, help, history, ls, listvar, setvar, delvar, sleep, logout, userinput, call, cc, exit, error, pausescript | | ❌ REPL/scripting features; replaced by the host shell (bash variables, `sleep`, history). `help` → `--help` |
-| SH-02 | root: listunittypes, listunits, listusers, listperms, setunittype, setuser, setperm, deluser, delperm, delunit, delunittype, userinfo | `unit-type list/set/delete`, `device list/delete`, `user list/set/delete/whoami`, `perm list/set/delete` | ⬜ |
-| SH-03 | unittype: list/set/del profiles, groups, jobs, files, heartbeats, syslogevents, triggers, params; unittypeexport/import; move; unittypecompletedelete | `profile`, `group`, `job`, `file`, `heartbeat`, `syslog-event`, `trigger`, `param` subcommands; `unit-type export/import`; `device move` | ⬜ |
-| SH-04 | profile: listparams, setparam, delparam, listunits, setunit, moveunit, delunit, delallunits | `profile params/set-param/del-param`, `device list --profile`, `device move`, `device delete --profile --all` | ⬜ |
-| SH-05 | unit: listparams, listallparams, setparam, delparam, kick, provision, readall, regular, refresh | `device show/params/set-param/del-param/kick/provision/readall/regular` | ⬜ |
+| SH-02 | root: listunittypes, listunits, listusers, listperms, setunittype, setuser, setperm, deluser, delperm, delunit, delunittype, userinfo | `unit-type list/set/delete`, `device list/delete`, `user list/set/delete/whoami`, `perm list/set/delete` | ✅ `ferroacs` CLI (e2e_cli) |
+| SH-03 | unittype: list/set/del profiles, groups, jobs, files, heartbeats, syslogevents, triggers, params; unittypeexport/import; move; unittypecompletedelete | `profile`, `group`, `job`, `file`, `heartbeat`, `syslog-event`, `trigger`, `param` subcommands; `unit-type export/import`; `device move` | ✅ `ferroacs` CLI (e2e_cli) |
+| SH-04 | profile: listparams, setparam, delparam, listunits, setunit, moveunit, delunit, delallunits | `profile params/set-param/del-param`, `device list --profile`, `device move`, `device delete --profile --all` | ✅ `ferroacs` CLI (e2e_cli) |
+| SH-05 | unit: listparams, listallparams, setparam, delparam, kick, provision, readall, regular, refresh | `device show/params/set-param/del-param/kick/provision/readall/regular` | ✅ `ferroacs` CLI (e2e_cli) |
 | SH-06 | setsessionparam | | ❌ see P-25 |
-| SH-07 | group: count, listparams, setparam, delparam, listunits, listparamsforexport | `group count/show/set-filter/devices/export` | ⬜ |
-| SH-08 | job: start, pause, finish, refresh, status, listdetails, listparams/setparam/delparam, listfiles/setfile/delfile, listfailedunits, delfailedunits | `job start/pause/finish/status/show/set-param/del-param/failed/retry-failed` | ⬜ |
-| SH-09 | unittypeparameter: list, set, del, generateenum, listvalues, setvalues, delvalues, validateflags | `param list/set/delete/values/generate-enum/validate` | ⬜ |
-| SH-10 | syslog search | `syslog search` | ⬜ |
+| SH-07 | group: count, listparams, setparam, delparam, listunits, listparamsforexport | `group count/show/set-filter/devices/export` | ✅ `ferroacs` CLI (e2e_cli) |
+| SH-08 | job: start, pause, finish, refresh, status, listdetails, listparams/setparam/delparam, listfiles/setfile/delfile, listfailedunits, delfailedunits | `job start/pause/finish/status/show/set-param/del-param/failed/retry-failed` | ✅ `ferroacs` CLI (e2e_cli) |
+| SH-09 | unittypeparameter: list, set, del, generateenum, listvalues, setvalues, delvalues, validateflags | `param list/set/delete/values/generate-enum/validate` | ✅ `ferroacs` CLI (e2e_cli) |
+| SH-10 | syslog search | `syslog search` | ✅ `ferroacs` CLI (e2e_cli) |
 | SH-11 | listcertificates/setcertificate/delcertificate | | ❌ see U-06 |
 | SH-12 | setexecution/listexecutions (script executions) | | ❌ see ADR-0006 |
 | SH-13 | test cases: listtc, showtc, generatetc, deltc, importtcfile, exporttcfile, enabletest, disabletest, listtesthistory, deltesthistory, listtctags, deltcduplicates | | ❌ see X-01 |
-| SH-14 | dbinfo | `status` | ⬜ |
+| SH-14 | dbinfo | `status` | ✅ `ferroacs` CLI (e2e_cli) |
 | SH-15 | makegroupmonitor, enabletr069report | | ❌ commented out / never shipped |
 
 ## 13. Web UI (`web/Page.java`) → `ferroacs-ui` (Leptos)
