@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n             (SELECT count(*) FROM devices WHERE $1::int8[] IS NULL OR unit_type_id = ANY($1)) AS \"devices!\",\n             (SELECT count(*) FROM devices WHERE last_inform_at > $2 AND ($1::int8[] IS NULL OR unit_type_id = ANY($1))) AS \"active!\",\n             (SELECT count(*) FROM unit_types WHERE $1::int8[] IS NULL OR id = ANY($1)) AS \"unit_types!\",\n             (SELECT count(*) FROM jobs WHERE status = 'started' AND ($1::int8[] IS NULL OR unit_type_id = ANY($1))) AS \"jobs!\",\n             (SELECT count(*) FROM provisioning_events WHERE time > $2 AND ($1::int8[] IS NULL OR unit_type_id = ANY($1))) AS \"sessions!\",\n             (SELECT count(*) FROM provisioning_events WHERE time > $2 AND error IS NOT NULL AND ($1::int8[] IS NULL OR unit_type_id = ANY($1))) AS \"errors!\",\n             (SELECT count(*) FROM syslog WHERE time > $2 AND ($1::int8[] IS NULL OR unit_type_id = ANY($1))) AS \"syslog!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "devices!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "active!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "unit_types!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "jobs!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "sessions!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "errors!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "syslog!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "fe648cd40762a3d4b08b3790e9c2631addf4218d2f9f5e77791913962b145593"
+}

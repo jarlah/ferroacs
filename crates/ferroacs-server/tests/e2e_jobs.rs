@@ -124,6 +124,12 @@ async fn staged_firmware_rollout(pool: PgPool) {
         "a3",
     )
     .await;
+    // Before the scheduler computed the first stage limit, a staged job admits nobody.
+    let s = cpes[0].session(&[]).await.unwrap();
+    assert!(
+        !s.rpcs.contains(&"Download"),
+        "admitted before the stage limit existed: {s:?}"
+    );
     tick(&pool).await;
     assert_eq!(
         jobs_admin::get(&pool, job).await.unwrap().stage_limit,

@@ -211,26 +211,26 @@ pipelines replace shell variables.
 
 | ID | Old page | ferroacs UI | Status |
 |----|----------|-------------|--------|
-| UI-01 | unit-type-configuration/create/overview | Unit types list + detail + create | ⬜ |
-| UI-02 | parameters (unit type params), getvalue (flag/values) | Unit type → Parameters tab (flags, constraints) | ⬜ |
-| UI-03 | profile-configuration/create/overview, profilewindow | Profiles list + detail (params, service window) | ⬜ |
-| UI-04 | unit-configuration, unitwindow | Device detail: parameters tree, overrides, actions | ⬜ |
-| UI-05 | unit-dashboard (status) | Device detail: status cards, history chart, syslog, jobs | ⬜ |
-| UI-06 | group, group-overview | Groups list + filter builder | ⬜ |
-| UI-07 | job, job-overview, unit-jobs | Jobs list + detail (stages, progress, failures) + device jobs tab | ⬜ |
-| UI-08 | create-trigger, trigger-overview, trigger-release(-history) | Triggers list + detail + releases | ⬜ |
-| UI-09 | files, software, upgrade wizard | Files page + firmware rollout wizard | ⬜ |
-| UI-10 | events (syslog events), heartbeats | Syslog events + heartbeats pages | ⬜ |
+| UI-01 | unit-type-configuration/create/overview | Unit types list + detail + create | ✅ (docs/screenshots) |
+| UI-02 | parameters (unit type params), getvalue (flag/values) | Unit type → Parameters tab (flags, constraints) | ✅ (docs/screenshots) |
+| UI-03 | profile-configuration/create/overview, profilewindow | Profiles list + detail (params, service window) | ✅ (docs/screenshots) |
+| UI-04 | unit-configuration, unitwindow | Device detail: parameters tree, overrides, actions | ✅ (docs/screenshots) |
+| UI-05 | unit-dashboard (status) | Device detail: status cards, history chart, syslog, jobs | ✅ (docs/screenshots) |
+| UI-06 | group, group-overview | Groups list + filter builder | ✅ (docs/screenshots) |
+| UI-07 | job, job-overview, unit-jobs | Jobs list + detail (stages, progress, failures) + device jobs tab | ✅ (docs/screenshots) |
+| UI-08 | create-trigger, trigger-overview, trigger-release(-history) | Triggers list + detail + releases | ✅ (docs/screenshots) |
+| UI-09 | files, software, upgrade wizard | Files page + firmware rollout wizard | ✅ (docs/screenshots) |
+| UI-10 | events (syslog events), heartbeats | Syslog events + heartbeats pages | ✅ (docs/screenshots) |
 | UI-11 | scriptexecutions | | ❌ ADR-0006 |
-| UI-12 | report | Reports dashboard with charts | ⬜ |
-| UI-13 | search, unit-list | Global search (top bar) + devices table | ⬜ |
-| UI-14 | syslog | Syslog explorer | ⬜ |
-| UI-15 | inspection | Device detail "inspection" panel (message + live GPV via kick) | ⬜ |
-| UI-16 | support/management/reporting/software dashboards | Single dashboard (cards + charts) | ⬜ |
-| UI-17 | monitor | Cluster/health page | ⬜ |
-| UI-18 | permissions | Users & permissions page | ⬜ |
+| UI-12 | report | Reports dashboard with charts | ✅ (docs/screenshots) |
+| UI-13 | search, unit-list | Global search (top bar) + devices table | ✅ (docs/screenshots) |
+| UI-14 | syslog | Syslog explorer | ✅ (docs/screenshots) |
+| UI-15 | inspection | Device detail "inspection" panel (message + live GPV via kick) | ✅ (docs/screenshots) |
+| UI-16 | support/management/reporting/software dashboards | Single dashboard (cards + charts) | ✅ (docs/screenshots) |
+| UI-17 | monitor | Cluster/health page | ✅ (docs/screenshots) |
+| UI-18 | permissions | Users & permissions page | ✅ (docs/screenshots) |
 | UI-19 | unit-status-realtime-mos (VoIP MOS) | | ❌ Owera VoIP syslog KPI (see R-07); param samples chart covers numeric KPIs |
-| UI-20 | Login | Login page | ⬜ |
+| UI-20 | Login | Login page | ✅ (docs/screenshots) |
 
 ## 14. Misc
 

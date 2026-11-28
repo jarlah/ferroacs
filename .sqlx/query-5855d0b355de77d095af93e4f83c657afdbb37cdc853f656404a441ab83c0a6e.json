@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO nodes (node_id, hostname, version, started_at, heartbeat_at) VALUES ($1, $2, $3, $4, now())\n         ON CONFLICT (node_id) DO UPDATE SET heartbeat_at = now(), hostname = EXCLUDED.hostname, version = EXCLUDED.version",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5855d0b355de77d095af93e4f83c657afdbb37cdc853f656404a441ab83c0a6e"
+}

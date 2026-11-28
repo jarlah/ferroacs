@@ -462,3 +462,40 @@ impl Principal {
             })
     }
 }
+
+/// Headline numbers for the dashboard (UI-16).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardStats {
+    pub devices: i64,
+    pub active_24h: i64,
+    pub unit_types: i64,
+    pub jobs_running: i64,
+    pub sessions_24h: i64,
+    pub errors_24h: i64,
+    pub syslog_24h: i64,
+}
+
+/// One point of a bucketed series: `key` distinguishes series (outcome, severity, …).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeriesPoint {
+    pub bucket: OffsetDateTime,
+    pub key: String,
+    pub value: i64,
+}
+
+/// A labelled count (software versions, profiles, …).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Count {
+    pub key: String,
+    pub value: i64,
+}
+
+/// A server node and its last heartbeat (M-01, UI-17).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeInfo {
+    pub node_id: String,
+    pub hostname: String,
+    pub version: String,
+    pub started_at: OffsetDateTime,
+    pub heartbeat_at: OffsetDateTime,
+}

@@ -12,8 +12,8 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen"]
-ssr = ["leptos/ssr", "leptos_meta/ssr", "leptos_router/ssr", "dep:leptos_axum", "dep:ferroacs-storage", "dep:sqlx", "dep:axum"]
+hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen", "dep:web-sys", "dep:wasm-bindgen-futures", "dep:js-sys"]
+ssr = ["leptos/ssr", "leptos_meta/ssr", "leptos_router/ssr", "dep:leptos_axum", "dep:ferroacs-storage", "dep:ferroacs-rules", "dep:sqlx", "dep:axum", "dep:argon2", "dep:uuid"]
 
 [dependencies]
 ferroacs-model.workspace = true
@@ -23,12 +23,20 @@ leptos_meta = { version = "0.8" }
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
+# hydrate
 console_error_panic_hook = { version = "0.1", optional = true }
 wasm-bindgen = { version = "=0.2.130", optional = true }
+web-sys = { version = "0.3", optional = true, features = ["Window", "Document", "Element", "HtmlElement", "HtmlInputElement", "File", "FileList", "Storage", "Request", "RequestInit", "Response", "Headers", "Location", "MediaQueryList"] }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+js-sys = { version = "0.3", optional = true }
+# ssr
 leptos_axum = { version = "0.8", optional = true }
 ferroacs-storage = { workspace = true, optional = true }
+ferroacs-rules = { workspace = true, optional = true }
 sqlx = { version = "0.9", default-features = false, features = ["postgres"], optional = true }
 axum = { version = "0.8", optional = true }
+argon2 = { version = "0.5", optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
 
 [lints]
 workspace = true

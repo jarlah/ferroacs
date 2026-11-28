@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT time_bucket(INTERVAL '1 hour', time) AS \"bucket!\", path AS \"key!\", avg(value)::int8 AS \"value!\"\n           FROM param_samples WHERE unit_type_id = $1 AND path = $2 AND time > now() - make_interval(hours => $3::int)\n           GROUP BY 1, 2 ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "bucket!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "key!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "param_samples",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "value!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "6a7ee1ca0687e97ff3fe147d5814a6e01501f9988bb50430a39c4fc22f73daa1"
+}

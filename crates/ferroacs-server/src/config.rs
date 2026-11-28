@@ -210,9 +210,11 @@ impl Config {
             Some(p) => toml::from_str(&std::fs::read_to_string(p)?)?,
             None => Self::default(),
         };
-        if let Ok(url) =
-            std::env::var("FERROACS_DATABASE_URL").or_else(|_| std::env::var("DATABASE_URL"))
-        {
+        // FERROACS_DATABASE_URL always wins; the generic DATABASE_URL (exported by the dev shell
+        // for sqlx) is only a fallback when no config file was given.
+        if let Ok(url) = std::env::var("FERROACS_DATABASE_URL") {
+            cfg.database_url = url;
+        } else if let (None, Ok(url)) = (path, std::env::var("DATABASE_URL")) {
             cfg.database_url = url;
         }
         if let Ok(k) = std::env::var("FERROACS_SECRET_KEY") {

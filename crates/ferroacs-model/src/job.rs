@@ -325,10 +325,23 @@ impl JobCounters {
     }
 }
 
-/// Parsed stop rules of a job.
+/// Parsed stop rules of a job. Serialised in the FreeACS syntax (`"a10/100,n500"`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "String", into = "String")]
 pub struct StopRules(pub Vec<StopRule>);
+
+impl TryFrom<String> for StopRules {
+    type Error = InvalidValue;
+    fn try_from(s: String) -> Result<Self, InvalidValue> {
+        s.parse()
+    }
+}
+
+impl From<StopRules> for String {
+    fn from(r: StopRules) -> String {
+        r.to_string()
+    }
+}
 
 impl FromStr for StopRules {
     type Err = InvalidValue;

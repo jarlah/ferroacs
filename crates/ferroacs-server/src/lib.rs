@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! ferroacs server library (the binary is a thin wrapper, so integration tests can start the
 //! server in-process).
 
@@ -71,6 +72,27 @@ pub async fn serve_with_pool(
     let state = AppState::new(pool, config, node_id);
     api::bootstrap_admin(&state).await?;
     start_udp_services(&state).await?;
+    // Node heartbeat for the cluster view.
+    let hb = state.clone();
+    tokio::spawn(async move {
+        let started = time::OffsetDateTime::now_utc();
+        let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".into());
+        let mut t = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            t.tick().await;
+            if let Err(e) = ferroacs_storage::nodes::heartbeat(
+                &hb.pool,
+                &hb.node_id,
+                &host,
+                env!("CARGO_PKG_VERSION"),
+                started,
+            )
+            .await
+            {
+                tracing::warn!(error = %e, "node heartbeat failed");
+            }
+        }
+    });
     // Cross-node WebSocket delivery (holds one LISTEN connection).
     tokio::spawn(usp::outbox_listener(state.clone()));
     spawn_workers(&state);

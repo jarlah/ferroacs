@@ -3,7 +3,7 @@ public_url = "http://127.0.0.1:18080"
 database_url = "postgres://ferroacs:ferroacs@localhost:5433/ferroacs_load"
 db_max_connections = 64
 secret_key = "loadtest-secret-key-0123456789"
-workers = false
+workers = true
 
 [cwmp]
 auth = "none"

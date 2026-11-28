@@ -18,7 +18,9 @@ pub async fn admit(
 ) -> StorageResult<bool> {
     let admitted = sqlx::query_scalar!(
         r#"UPDATE jobs SET started_count = started_count + 1
-           WHERE id = $1 AND status = 'started' AND (stage_limit IS NULL OR started_count < stage_limit)
+           WHERE id = $1 AND status = 'started'
+             -- A staged job admits nobody until the scheduler has computed its first stage limit.
+             AND (CASE WHEN stage_limit IS NULL THEN stages = '[]'::jsonb ELSE started_count < stage_limit END)
            RETURNING id AS "id: JobId""#,
         job as JobId
     )

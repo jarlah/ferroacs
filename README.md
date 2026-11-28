@@ -18,8 +18,12 @@ Broadband Forum specifications before anything was carried over.
 
 > **Status: under active development.** The provisioning core works end to end and is tested:
 > CWMP and USP over WebSocket and MQTT, jobs with staged rollout, connection requests including
-> STUN/TR-111, syslog, triggers, heartbeats and rules. The REST API (`/api/v1`) and CLI are in. Not built yet: the web UI, reports and the load-test results. See [docs/PROGRESS.md](docs/PROGRESS.md) and the
+> STUN/TR-111, syslog, triggers, heartbeats and rules. The REST API (`/api/v1`) and CLI are in. The web UI is in (Leptos, SSR + hydration). Not built yet: reports and the load-test results. See [docs/PROGRESS.md](docs/PROGRESS.md) and the
 > feature inventory in [docs/PARITY.md](docs/PARITY.md).
+
+![ferroacs dashboard](docs/screenshots/dashboard-desktop-light.png)
+
+More in [docs/screenshots](docs/screenshots/README.md): responsive layouts for phone, tablet and desktop, in light and dark themes.
 
 ## Self-hosting
 

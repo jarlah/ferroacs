@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(software_version, '(unknown)') AS \"key!\", count(*) AS \"value!\" FROM devices\n           WHERE $1::int8 IS NULL OR unit_type_id = $1 GROUP BY 1 ORDER BY 2 DESC LIMIT 20",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "key!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "value!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "ec4531771a3e4923cc4e345cbc1c85ae21e4ae14095c53d822732ab54a5b6940"
+}

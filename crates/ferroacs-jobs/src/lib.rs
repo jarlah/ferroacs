@@ -24,8 +24,9 @@ pub struct TickReport {
 async fn stages(pool: &PgPool, job: &Job, now: OffsetDateTime) -> StorageResult<bool> {
     let idx = usize::try_from(job.current_stage).unwrap_or(usize::MAX);
     let Some(stage) = job.stages.get(idx) else {
-        if job.stage_limit.is_some() {
-            jobs_admin::set_stage(pool, job.id, job.current_stage, None, None).await?;
+        // Past the last stage: unlimited (explicitly, so admission does not wait for a limit).
+        if !job.stages.is_empty() && job.stage_limit != Some(i64::MAX) {
+            jobs_admin::set_stage(pool, job.id, job.current_stage, Some(i64::MAX), None).await?;
         }
         return Ok(false);
     };
@@ -46,8 +47,10 @@ async fn stages(pool: &PgPool, job: &Job, now: OffsetDateTime) -> StorageResult<
         let next_limit = usize::try_from(next)
             .ok()
             .and_then(|i| job.stages.get(i))
-            .map(|s| i64::try_from(s.limit(group_size)).unwrap_or(i64::MAX));
-        jobs_admin::set_stage(pool, job.id, next, next_limit, None).await?;
+            .map_or(i64::MAX, |s| {
+                i64::try_from(s.limit(group_size)).unwrap_or(i64::MAX)
+            });
+        jobs_admin::set_stage(pool, job.id, next, Some(next_limit), None).await?;
         tracing::info!(job = %job.id, stage = next, limit = ?next_limit, "rollout stage advanced");
         return Ok(true);
     }

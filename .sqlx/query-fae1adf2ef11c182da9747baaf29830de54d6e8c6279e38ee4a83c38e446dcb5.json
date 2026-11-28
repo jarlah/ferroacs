@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT time_bucket(INTERVAL '1 hour', time) AS \"bucket!\", severity::text AS \"key!\", count(*) AS \"value!\"\n           FROM syslog WHERE time > now() - make_interval(hours => $2::int)\n             AND ($1::int8 IS NULL OR unit_type_id = $1)\n           GROUP BY 1, 2 ORDER BY 1, 2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "bucket!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "key!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "value!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "fae1adf2ef11c182da9747baaf29830de54d6e8c6279e38ee4a83c38e446dcb5"
+}
