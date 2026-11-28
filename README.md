@@ -16,10 +16,16 @@ Broadband Forum specifications before anything was carried over.
   - compile-time checked SQL;
   - a typed provisioning DSL that cannot fail during a device session.
 
-> **Status: under active development.** The provisioning core works end to end and is tested:
-> CWMP and USP over WebSocket and MQTT, jobs with staged rollout, connection requests including
-> STUN/TR-111, syslog, triggers, heartbeats and rules. The REST API (`/api/v1`) and CLI are in. The web UI is in (Leptos, SSR + hydration). Not built yet: reports and the load-test results. See [docs/PROGRESS.md](docs/PROGRESS.md) and the
-> feature inventory in [docs/PARITY.md](docs/PARITY.md).
+> **Status: feature-complete parity milestone reached.** The provisioning core works end to end and
+> is tested: TR-069 (CWMP) and TR-369 (USP) over WebSocket and MQTT (including TLS/mTLS and E2E
+> `SessionContext`), on-demand protocol commands (`AddObject`/`DeleteObject`, `Operate`,
+> `GetInstances`, `GetSupportedProtocol`, `GetParameterAttributes`/`SetParameterAttributes`,
+> `Upload`, `ScheduleInform`, `ChangeDUState`, `Subscribe`/`Unsubscribe`), jobs with staged rollout,
+> connection requests including STUN/TR-111, syslog, triggers, heartbeats, rules, reports, REST API
+> (`/api/v1`), CLI, Leptos web UI (SSR + hydration), load-test results
+> ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)), and live interoperability tests against SimulaTR69
+> and OB-USP-Agent. See [docs/PROGRESS.md](docs/PROGRESS.md) and the feature inventory in
+> [docs/PARITY.md](docs/PARITY.md).
 
 ![ferroacs dashboard](docs/screenshots/dashboard-desktop-light.png)
 
@@ -108,6 +114,7 @@ from = "acs@example.com"
 | `POST /cwmp` (alias `/tr069`) | TR-069 ACS URL |
 | `GET /usp` | USP WebSocket MTP (`v1.usp`) |
 | `GET /files/{id}/{name}` | Firmware and config files for Download |
+| `PUT`/`POST /uploads/{id}/{token}` | Upload sink for CWMP `Upload` RPCs |
 | `/api/v1/…` | REST API (token, Basic, or UI session); first admin from `FERROACS_ADMIN_PASSWORD` |
 | `GET /healthz`, `/readyz` | Liveness, readiness (DB) |
 | UDP 3478 | STUN (TR-111) |
@@ -170,6 +177,53 @@ cargo run --release -p ferroacs-sim -- load --devices 100000 --rate 116 --durati
 | [`ferroacs-sim`](crates/ferroacs-sim) | TR-069 CPE and USP agent simulator, load generator |
 
 Design decisions are recorded as ADRs in [docs/adr/](docs/adr).
+
+## Acknowledgments & Attribution
+
+ferroacs is a ground-up Rust rewrite that stands on the shoulders of prior open-source ACS work,
+open standards, independent test clients, and modern AI-assisted development tooling:
+
+- **Archived [FreeACS](https://github.com/freeacs) repositories (GitHub):** The domain model,
+  provisioning concepts (unit types, profiles, groups, service windows, staged/repeatable jobs,
+  syslog events/triggers/heartbeats, and real-world CPE quirks) were inspired by and cross-checked
+  against the archived repositories in the FreeACS organization — in particular
+  [`freeacs/freeacs`](https://github.com/freeacs/freeacs) (and its xAPS heritage) and
+  [`freeacs/tr069tc`](https://github.com/freeacs/tr069tc) (whose captured CWMP envelopes informed
+  our golden test suite), along with the companion archived repos
+  ([`freeacs-tr069`](https://github.com/freeacs/freeacs-tr069),
+  [`freeacs-next`](https://github.com/freeacs/freeacs-next),
+  [`freeacs-web`](https://github.com/freeacs/freeacs-web),
+  [`freeacs-data`](https://github.com/freeacs/freeacs-data),
+  [`freeacs-data-api`](https://github.com/freeacs/freeacs-data-api),
+  [`installation`](https://github.com/freeacs/installation),
+  [`mysql`](https://github.com/freeacs/mysql),
+  [`nginx`](https://github.com/freeacs/nginx),
+  [`logparser`](https://github.com/freeacs/logparser), and
+  [`readme`](https://github.com/freeacs/readme)). No code was copied from FreeACS; every behaviour
+  was re-verified against the Broadband Forum specifications (see deviations in
+  [docs/PARITY.md §16](docs/PARITY.md#16-standards-driven-deviations-from-freeacs)).
+- **Independent interoperability test clients (`just interop`, [ADR-0015](docs/adr/0015-third-party-test-clients.md)):**
+  - [**SimulaTR69**](https://github.com/localhots/SimulaTR69) (MIT) — independent Go TR-069 CPE
+    simulator used to validate CWMP digest authentication, discovery, provisioning, connection
+    requests, reboots, and firmware downloads.
+  - [**Broadband Forum OB-USP-Agent (`obuspa`)**](https://github.com/BroadbandForum/obuspa)
+    (BSD 3-Clause) — Broadband Forum's reference TR-369 USP agent used to validate USP over
+    WebSocket and MQTT 5, onboarding, discovery, `Set`, `GetInstances`, `GetSupportedProtocol`,
+    and `Operate` (including firmware downloads).
+- **Standards & schemas:** [Broadband Forum](https://www.broadband-forum.org/) specifications
+  **TR-069** (CWMP), **TR-111** (STUN / UDP connection requests), **TR-181** (Device:2 data model),
+  and **TR-369** (USP), including the vendored USP 1.5 protobuf definitions from
+  [`BroadbandForum/usp`](https://github.com/BroadbandForum/usp) (BSD 3-Clause).
+- **Open-source infrastructure & Rust ecosystem:** [PostgreSQL](https://www.postgresql.org/),
+  [TimescaleDB](https://github.com/timescale/timescaledb), [Eclipse Mosquitto](https://mosquitto.org/),
+  [Nix](https://nixos.org/), and the Rust crates that make the stack possible (`axum`, `tokio`,
+  `sqlx`, `leptos`, `prost`, `rustls`, `rumqttc`, `proptest`, and others).
+- **AI-assisted development:** Large parts of ferroacs's design exploration, implementation,
+  documentation, test suites, and interoperability debugging were produced with **AI-assisted
+  coding** under human direction and review, grounded in strict compile-time invariants (typestate
+  sessions, validated newtypes, `sqlx` query checking, pedantic lints with `unwrap`/`panic`
+  denied), property/golden tests, and end-to-end verification against the independent clients
+  above.
 
 ## License
 
