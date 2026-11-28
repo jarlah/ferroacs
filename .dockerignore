@@ -2,5 +2,16 @@ target
 .pgdata
 .direnv
 .git
+.github
 docs
 design
+scripts
+tests
+cliff.toml
+flake.nix
+flake.lock
+justfile
+CHANGELOG.md
+CONTRIBUTING.md
+SECURITY.md
+CODE_OF_CONDUCT.md

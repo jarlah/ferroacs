@@ -1,15 +1,32 @@
 # syntax=docker/dockerfile:1
 # ferroacs: one binary + the compiled UI. Build: `docker build -t ferroacs .`
 
-FROM rust:1-bookworm AS build
+FROM rust:1-bookworm AS chef
 WORKDIR /src
 RUN rustup target add wasm32-unknown-unknown \
+ && curl -fsSL https://github.com/LukeMathWalker/cargo-chef/releases/download/v0.1.78/cargo-chef-x86_64-unknown-linux-gnu.tar.xz \
+    | tar -xJ --strip-components=1 -C /usr/local/cargo/bin cargo-chef-x86_64-unknown-linux-gnu/cargo-chef \
  && curl -fsSL https://github.com/leptos-rs/cargo-leptos/releases/download/v0.3.11/cargo-leptos-x86_64-unknown-linux-gnu.tar.gz \
     | tar -xz --strip-components=1 -C /usr/local/cargo/bin \
- && cargo install --locked wasm-bindgen-cli --version 0.2.130
+ && curl -fsSL https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz \
+    | tar -xz --strip-components=1 -C /usr/local/cargo/bin wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen
+
+FROM chef AS planner
+COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS build
+ENV SQLX_OFFLINE=true
+COPY --from=planner /src/recipe.json recipe.json
+# Cook native and WASM dependencies in cached layers (rebuilt only when Cargo.toml / Cargo.lock change).
+# cargo-leptos builds the frontend WASM crate in CARGO_TARGET_DIR=target/front.
+RUN cargo chef cook --release --recipe-path recipe.json \
+      --package ferroacs-server --package ferroacs-cli --package ferroacs-sim \
+ && CARGO_TARGET_DIR=target/front cargo chef cook --profile wasm-release \
+      --target wasm32-unknown-unknown --recipe-path recipe.json \
+      --package ferroacs-ui --lib --no-default-features --features hydrate
 COPY . .
 # Queries are checked against the committed .sqlx metadata; no database at build time.
-ENV SQLX_OFFLINE=true
 RUN cargo leptos build --release \
  && cp target/release/ferroacs-server /ferroacs-server \
  && cargo build --release -p ferroacs-cli -p ferroacs-sim \
