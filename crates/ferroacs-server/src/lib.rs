@@ -20,12 +20,13 @@ pub mod syslog;
 pub mod triggers;
 #[cfg(feature = "ui")]
 pub mod ui;
+pub mod uploads;
 pub mod usp;
 
 use std::net::SocketAddr;
 
 use axum::Router;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 
 pub use app::AppState;
 pub use config::Config;
@@ -38,6 +39,10 @@ pub fn router(state: AppState) -> Router {
         .route("/cwmp", post(cwmp::handle))
         .route("/tr069", post(cwmp::handle))
         .route("/files/{id}/{name}", get(files::download))
+        .route(
+            "/uploads/{id}/{token}",
+            put(uploads::receive).post(uploads::receive),
+        )
         .route("/usp", get(usp::ws::handler))
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))

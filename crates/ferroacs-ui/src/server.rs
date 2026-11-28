@@ -2,8 +2,8 @@
 //! applies the same [`Principal`](ferroacs_model::api::Principal) checks as the REST API.
 
 use ferroacs_model::api::{
-    Count, DashboardStats, Detail, DeviceSummary, FileMeta, Group, Heartbeat, Job, JobDevice,
-    Profile, Release, Row, SeriesPoint, SyslogEvent, Trigger, UnitType, User,
+    Count, DashboardStats, Detail, DeviceCommand, DeviceSummary, FileMeta, Group, Heartbeat, Job,
+    JobDevice, Profile, Release, Row, SeriesPoint, SyslogEvent, Trigger, UnitType, User,
 };
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -205,12 +205,13 @@ pub struct DeviceView {
     pub profile: String,
     pub profiles: Vec<(i64, String)>,
     pub syslog: Vec<Row>,
+    pub commands: Vec<DeviceCommand>,
     pub can_write: bool,
 }
 
 #[server(prefix = "/ui-fn")]
 pub async fn get_device(id: String) -> Result<DeviceView, ServerFnError> {
-    use ferroacs_storage::{devices, profiles, syslog, unit_types};
+    use ferroacs_storage::{commands, devices, profiles, syslog, unit_types};
     let (pool, p) = auth().await?;
     let id = ferroacs_model::ids::DeviceId::try_from(id).map_err(err)?;
     let detail = devices::detail(&pool, &id).await.map_err(err)?;
@@ -219,6 +220,9 @@ pub async fn get_device(id: String) -> Result<DeviceView, ServerFnError> {
         return Err(deny());
     }
     let profs = profiles::list(&pool, ut).await.map_err(err)?;
+    let cmds = commands::list_for_device(&pool, &id, 50)
+        .await
+        .map_err(err)?;
     Ok(DeviceView {
         unit_type: unit_types::get(&pool, ut)
             .await
@@ -244,9 +248,44 @@ pub async fn get_device(id: String) -> Result<DeviceView, ServerFnError> {
         )
         .await
         .map_err(err)?,
+        commands: cmds,
         can_write: p.can_write(ut, Some(pr)),
         detail,
     })
+}
+
+/// Enqueues an on-demand TR-069 / TR-369 command from the device page.
+#[server(prefix = "/ui-fn")]
+pub async fn enqueue_command(
+    id: String,
+    payload_json: String,
+    kick: bool,
+) -> Result<i64, ServerFnError> {
+    use ferroacs_model::api::DeviceCommandKind;
+    use ferroacs_storage::{commands, cr_queue, devices};
+    let (pool, p) = auth().await?;
+    let did = ferroacs_model::ids::DeviceId::try_from(id).map_err(err)?;
+    let d = devices::detail(&pool, &did).await.map_err(err)?;
+    if !p.can_write(d.summary.unit_type_id, Some(d.summary.profile_id)) {
+        return Err(deny());
+    }
+    let kind: DeviceCommandKind = serde_json::from_str(&payload_json)
+        .map_err(|e| ServerFnError::new(format!("Invalid command: {e}")))?;
+    let token = matches!(kind, DeviceCommandKind::Upload { .. })
+        .then(|| uuid::Uuid::new_v4().simple().to_string());
+    let cmd = commands::create(
+        &pool,
+        &did,
+        &kind,
+        token.as_deref(),
+        Some(p.user.username.as_str()),
+    )
+    .await
+    .map_err(err)?;
+    if kick {
+        let _ = cr_queue::enqueue(&pool, &did, "ui").await;
+    }
+    Ok(cmd.id)
 }
 
 /// Device actions: kick, reboot, factory_reset, cancel, read_all, regular, discover, move:<id>.

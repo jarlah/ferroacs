@@ -519,3 +519,229 @@ pub struct NodeInfo {
     pub started_at: OffsetDateTime,
     pub heartbeat_at: OffsetDateTime,
 }
+
+/// Execution status of an on-demand TR-069 / TR-369 command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceCommandStatus {
+    Pending,
+    Sent,
+    Completed,
+    Failed,
+}
+
+impl DeviceCommandStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Sent => "sent",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl std::str::FromStr for DeviceCommandStatus {
+    type Err = crate::ids::InvalidValue;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "pending" => Ok(Self::Pending),
+            "sent" => Ok(Self::Sent),
+            "completed" => Ok(Self::Completed),
+            "failed" => Ok(Self::Failed),
+            _ => Err(crate::ids::InvalidValue::new(
+                "command_status",
+                "unknown",
+                s,
+            )),
+        }
+    }
+}
+
+/// Input entry for CWMP `SetParameterAttributes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAttrInput {
+    pub name: String,
+    #[serde(default)]
+    pub notification_change: bool,
+    #[serde(default)]
+    pub notification: u8,
+    #[serde(default)]
+    pub access_list_change: bool,
+    #[serde(default)]
+    pub access_list: Vec<String>,
+}
+
+/// Input operation for CWMP `ChangeDUState`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum DuOpInput {
+    Install {
+        url: String,
+        #[serde(default)]
+        uuid: String,
+        #[serde(default)]
+        username: String,
+        #[serde(default)]
+        password: String,
+        #[serde(default)]
+        execution_env_ref: String,
+    },
+    Update {
+        #[serde(default)]
+        uuid: String,
+        #[serde(default)]
+        version: String,
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        username: String,
+        #[serde(default)]
+        password: String,
+    },
+    Uninstall {
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        uuid: String,
+        #[serde(default)]
+        version: String,
+        #[serde(default)]
+        execution_env_ref: String,
+    },
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// On-demand TR-069 / TR-369 command payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DeviceCommandKind {
+    /// CWMP `AddObject` (with optional follow-up SPV for `params`) or USP `Add`.
+    AddObject {
+        object: String,
+        #[serde(default)]
+        params: BTreeMap<String, String>,
+    },
+    /// CWMP `DeleteObject` or USP `Delete`.
+    DeleteObject { object: String },
+    /// USP `Operate` (e.g. `Device.SelfTestDiagnostics()`, `Device.IP.Diagnostics.IPPing()`).
+    Operate {
+        command: String,
+        #[serde(default)]
+        args: BTreeMap<String, String>,
+    },
+    /// USP `GetInstances` (with CWMP `GetParameterNames` fallback).
+    GetInstances {
+        paths: Vec<String>,
+        #[serde(default)]
+        first_level_only: bool,
+    },
+    /// CWMP `GetParameterAttributes`.
+    GetAttributes { names: Vec<String> },
+    /// CWMP `SetParameterAttributes`.
+    SetAttributes { attrs: Vec<SetAttrInput> },
+    /// CWMP `Upload` to the ACS upload sink (`/uploads/{id}/{token}`).
+    Upload {
+        file_type: String,
+        #[serde(default)]
+        delay_seconds: u32,
+    },
+    /// CWMP `ScheduleInform`.
+    ScheduleInform { delay_seconds: u32 },
+    /// CWMP `ChangeDUState` (install / update / uninstall deployment units).
+    ChangeDuState { operations: Vec<DuOpInput> },
+    /// USP `GetSupportedProtocol`.
+    GetSupportedProtocol,
+    /// USP `Add` on `Device.LocalAgent.Subscription.`.
+    Subscribe {
+        id: String,
+        notif_type: String,
+        reference_list: String,
+        #[serde(default = "default_true")]
+        persistent: bool,
+    },
+    /// USP `Delete` matching a `Device.LocalAgent.Subscription.` instance by `ID`.
+    Unsubscribe { id: String },
+}
+
+impl DeviceCommandKind {
+    pub const fn kind_name(&self) -> &'static str {
+        match self {
+            Self::AddObject { .. } => "add_object",
+            Self::DeleteObject { .. } => "delete_object",
+            Self::Operate { .. } => "operate",
+            Self::GetInstances { .. } => "get_instances",
+            Self::GetAttributes { .. } => "get_attributes",
+            Self::SetAttributes { .. } => "set_attributes",
+            Self::Upload { .. } => "upload",
+            Self::ScheduleInform { .. } => "schedule_inform",
+            Self::ChangeDuState { .. } => "change_du_state",
+            Self::GetSupportedProtocol => "get_supported_protocol",
+            Self::Subscribe { .. } => "subscribe",
+            Self::Unsubscribe { .. } => "unsubscribe",
+        }
+    }
+}
+
+/// Request body for `POST /api/v1/devices/{id}/commands`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewDeviceCommand {
+    #[serde(flatten)]
+    pub command: DeviceCommandKind,
+    #[serde(default)]
+    pub kick: bool,
+}
+
+/// Persisted on-demand device command record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceCommand {
+    pub id: i64,
+    pub device_id: DeviceId,
+    pub kind: String,
+    pub status: DeviceCommandStatus,
+    pub command_key: Option<String>,
+    pub payload: DeviceCommandKind,
+    pub result: Option<serde_json::Value>,
+    pub error: Option<String>,
+    pub created_by: Option<String>,
+    pub created_at: OffsetDateTime,
+    pub started_at: Option<OffsetDateTime>,
+    pub finished_at: Option<OffsetDateTime>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_device_command_roundtrip() {
+        let cases = [
+            NewDeviceCommand {
+                command: DeviceCommandKind::GetSupportedProtocol,
+                kick: true,
+            },
+            NewDeviceCommand {
+                command: DeviceCommandKind::Operate {
+                    command: "Device.SelfTestDiagnostics()".into(),
+                    args: BTreeMap::new(),
+                },
+                kick: false,
+            },
+            NewDeviceCommand {
+                command: DeviceCommandKind::AddObject {
+                    object: "Device.NAT.PortMapping.".into(),
+                    params: BTreeMap::from([("Enable".into(), "true".into())]),
+                },
+                kick: true,
+            },
+        ];
+        for c in cases {
+            let json = serde_json::to_string(&c).unwrap();
+            let back: NewDeviceCommand = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, c);
+        }
+    }
+}

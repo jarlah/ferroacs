@@ -4,6 +4,7 @@
 //! Values cross this boundary as model newtypes: raw strings from the database are parsed
 //! (and rejected as [`StorageError::Corrupt`]) here, never further in.
 
+pub mod commands;
 pub mod cr_queue;
 pub mod devices;
 pub mod error;

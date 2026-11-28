@@ -157,7 +157,7 @@ async fn handle_inner(
             log_exchange(state, &device, debug, true, &text).await;
             match stored.lift() {
                 Lifted::CpeTurn(mut s) => {
-                    record_cpe_request(&mut s.data, &req);
+                    record_cpe_request(state, &mut s.data, &req).await?;
                     let (s, env) = s.on_request(&req, request_id);
                     sessions::update(&state.pool, sid, &s.store()).await?;
                     let (resp, out) = xml_response_body(&env, None, opts);
@@ -333,7 +333,11 @@ async fn end_with_error(state: &AppState, data: Data, error: &str) -> anyhow::Re
     Ok(())
 }
 
-fn record_cpe_request(data: &mut Data, req: &session::CpeRequest) {
+async fn record_cpe_request(
+    state: &AppState,
+    data: &mut Data,
+    req: &session::CpeRequest,
+) -> anyhow::Result<()> {
     let tc = |ck: &Option<CommandKey>, code: u32, msg: &str| DeviceEvent::TransferComplete {
         command_key: ck.clone(),
         fault: (code != 0).then(|| DeviceFault {
@@ -346,14 +350,65 @@ fn record_cpe_request(data: &mut Data, req: &session::CpeRequest) {
             data.facts
                 .events
                 .push(tc(&t.command_key, t.fault.code, &t.fault.string));
+            if let Some(ck) = &t.command_key {
+                let meta = serde_json::json!({
+                    "transfer_complete": {
+                        "start_time": t.start_time,
+                        "complete_time": t.complete_time,
+                        "fault_code": t.fault.code,
+                        "fault_string": t.fault.string,
+                    }
+                });
+                let err = (t.fault.code != 0).then(|| {
+                    format!(
+                        "TransferComplete fault {}: {}",
+                        t.fault.code, t.fault.string
+                    )
+                });
+                ferroacs_storage::commands::finish_by_command_key(
+                    &state.pool,
+                    &data.device_id,
+                    ck.as_str(),
+                    Some(&meta),
+                    err.as_deref(),
+                )
+                .await?;
+            }
         }
         session::CpeRequest::AutonomousTransferComplete(t) => {
             data.facts
                 .event_codes
                 .push(format!("ATC {}", t.transfer_url));
         }
+        session::CpeRequest::DuStateChangeComplete(d) => {
+            data.facts.events.push(DeviceEvent::Other {
+                code: "DUStateChangeComplete".into(),
+            });
+            data.facts
+                .event_codes
+                .push("11 DU STATE CHANGE COMPLETE".into());
+            if let Some(ck) = &d.command_key {
+                let faults: Vec<String> = d
+                    .results
+                    .iter()
+                    .filter(|r| r.fault.code != 0)
+                    .map(|r| format!("{} ({}): {}", r.uuid, r.fault.code, r.fault.string))
+                    .collect();
+                let err = (!faults.is_empty()).then(|| faults.join("; "));
+                let meta = serde_json::json!({ "results": d.results });
+                ferroacs_storage::commands::finish_by_command_key(
+                    &state.pool,
+                    &data.device_id,
+                    ck.as_str(),
+                    Some(&meta),
+                    err.as_deref(),
+                )
+                .await?;
+            }
+        }
         session::CpeRequest::GetRpcMethods => {}
     }
+    Ok(())
 }
 
 /// Returns a challenge response if the request is not authenticated.
@@ -566,6 +621,7 @@ async fn on_inform(
         debug,
         xml_char_filter,
         next_level_numeric,
+        rebooting: false,
     };
     let (s, env) = session::accept_inform(version, request_id, data);
     sessions::insert(&state.pool, sid, &id, Some(&client_ip), &s.store()).await?;

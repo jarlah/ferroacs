@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE usp_sessions\n           SET next_seq = next_seq + 1, updated_at = now()\n           WHERE device_id = $1\n           RETURNING session_id, next_seq - 1 AS \"seq!\", expected_seq",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "usp_sessions",
+            "name": "session_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "seq!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "expected_seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "usp_sessions",
+            "name": "expected_seq"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "c49eb1bdb1923e060371c9a48ee07ccc0c488de5bb1bd3e31a6ba21f4e6a295b"
+}

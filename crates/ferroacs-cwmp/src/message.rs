@@ -267,6 +267,83 @@ pub struct Download {
     pub failure_url: String,
 }
 
+/// TR-069 Upload request (A.4.1.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Upload {
+    pub command_key: CommandKey,
+    pub file_type: String,
+    pub url: String,
+    pub username: String,
+    pub password: String,
+    pub delay_seconds: u32,
+}
+
+/// One entry in `GetParameterAttributesResponse` (A.3.2.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamAttribute {
+    pub name: PathRef,
+    /// `0` = off, `1` = passive, `2` = active.
+    pub notification: u8,
+    pub access_list: Vec<String>,
+}
+
+/// One entry in `SetParameterAttributes` (A.3.2.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetParamAttribute {
+    pub name: PathRef,
+    pub notification_change: bool,
+    pub notification: u8,
+    pub access_list_change: bool,
+    pub access_list: Vec<String>,
+}
+
+/// One operation inside `ChangeDUState` (A.4.1.11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum DuOperation {
+    Install {
+        url: String,
+        uuid: String,
+        username: String,
+        password: String,
+        execution_env_ref: String,
+    },
+    Update {
+        uuid: String,
+        version: String,
+        url: String,
+        username: String,
+        password: String,
+    },
+    Uninstall {
+        url: String,
+        uuid: String,
+        version: String,
+        execution_env_ref: String,
+    },
+}
+
+/// One operation result in `DUStateChangeComplete` (A.3.3.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DuOpResult {
+    pub uuid: String,
+    pub deployment_unit_ref: String,
+    pub version: String,
+    pub current_state: String,
+    pub resolved: bool,
+    pub execution_unit_ref_list: String,
+    pub start_time: String,
+    pub complete_time: String,
+    pub fault: FaultStruct,
+}
+
+/// CPE → ACS `DUStateChangeComplete` request (A.3.3.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DuStateChangeComplete {
+    pub results: Vec<DuOpResult>,
+    pub command_key: Option<CommandKey>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParamInfo {
     pub path: PathRef,
@@ -314,6 +391,7 @@ pub enum Body {
     Inform(Inform),
     TransferComplete(TransferComplete),
     AutonomousTransferComplete(AutonomousTransferComplete),
+    DuStateChangeComplete(DuStateChangeComplete),
     GetRpcMethods,
     // ACS → CPE responses
     InformResponse {
@@ -321,6 +399,7 @@ pub enum Body {
     },
     TransferCompleteResponse,
     AutonomousTransferCompleteResponse,
+    DuStateChangeCompleteResponse,
     GetRpcMethodsResponse {
         methods: Vec<String>,
     },
@@ -336,11 +415,26 @@ pub enum Body {
         values: Vec<(ParameterPath, TypedValue)>,
         key: ParameterKey,
     },
+    GetParameterAttributes {
+        names: Vec<PathRef>,
+    },
+    SetParameterAttributes {
+        attrs: Vec<SetParamAttribute>,
+    },
     Download(Download),
+    Upload(Upload),
     Reboot {
         command_key: CommandKey,
     },
     FactoryReset,
+    ScheduleInform {
+        delay_seconds: u32,
+        command_key: CommandKey,
+    },
+    ChangeDuState {
+        operations: Vec<DuOperation>,
+        command_key: CommandKey,
+    },
     AddObject {
         object: ObjectPath,
         key: ParameterKey,
@@ -359,13 +453,24 @@ pub enum Body {
     SetParameterValuesResponse {
         status: u32,
     },
+    GetParameterAttributesResponse {
+        attrs: Vec<ParamAttribute>,
+    },
+    SetParameterAttributesResponse,
     DownloadResponse {
+        status: u32,
+        start_time: String,
+        complete_time: String,
+    },
+    UploadResponse {
         status: u32,
         start_time: String,
         complete_time: String,
     },
     RebootResponse,
     FactoryResetResponse,
+    ScheduleInformResponse,
+    ChangeDuStateResponse,
     AddObjectResponse {
         instance: u32,
         status: u32,
@@ -384,25 +489,37 @@ impl Body {
             Self::Inform(_) => "Inform",
             Self::TransferComplete(_) => "TransferComplete",
             Self::AutonomousTransferComplete(_) => "AutonomousTransferComplete",
+            Self::DuStateChangeComplete(_) => "DUStateChangeComplete",
             Self::GetRpcMethods => "GetRPCMethods",
             Self::InformResponse { .. } => "InformResponse",
             Self::TransferCompleteResponse => "TransferCompleteResponse",
             Self::AutonomousTransferCompleteResponse => "AutonomousTransferCompleteResponse",
+            Self::DuStateChangeCompleteResponse => "DUStateChangeCompleteResponse",
             Self::GetRpcMethodsResponse { .. } => "GetRPCMethodsResponse",
             Self::GetParameterValues { .. } => "GetParameterValues",
             Self::GetParameterNames { .. } => "GetParameterNames",
             Self::SetParameterValues { .. } => "SetParameterValues",
+            Self::GetParameterAttributes { .. } => "GetParameterAttributes",
+            Self::SetParameterAttributes { .. } => "SetParameterAttributes",
             Self::Download(_) => "Download",
+            Self::Upload(_) => "Upload",
             Self::Reboot { .. } => "Reboot",
             Self::FactoryReset => "FactoryReset",
+            Self::ScheduleInform { .. } => "ScheduleInform",
+            Self::ChangeDuState { .. } => "ChangeDUState",
             Self::AddObject { .. } => "AddObject",
             Self::DeleteObject { .. } => "DeleteObject",
             Self::GetParameterValuesResponse { .. } => "GetParameterValuesResponse",
             Self::GetParameterNamesResponse { .. } => "GetParameterNamesResponse",
             Self::SetParameterValuesResponse { .. } => "SetParameterValuesResponse",
+            Self::GetParameterAttributesResponse { .. } => "GetParameterAttributesResponse",
+            Self::SetParameterAttributesResponse => "SetParameterAttributesResponse",
             Self::DownloadResponse { .. } => "DownloadResponse",
+            Self::UploadResponse { .. } => "UploadResponse",
             Self::RebootResponse => "RebootResponse",
             Self::FactoryResetResponse => "FactoryResetResponse",
+            Self::ScheduleInformResponse => "ScheduleInformResponse",
+            Self::ChangeDuStateResponse => "ChangeDUStateResponse",
             Self::AddObjectResponse { .. } => "AddObjectResponse",
             Self::DeleteObjectResponse { .. } => "DeleteObjectResponse",
             Self::Fault(_) => "Fault",
@@ -600,12 +717,30 @@ fn parse_body(rpc: &Elem, w: &mut Vec<String>) -> Result<Body, ParseError> {
                 complete_time: rpc.child_text("CompleteTime").to_owned(),
             })
         }
+        "DUStateChangeComplete" => Body::DuStateChangeComplete(DuStateChangeComplete {
+            results: rpc
+                .children_named("Results")
+                .map(|r| DuOpResult {
+                    uuid: r.child_text("UUID").to_owned(),
+                    deployment_unit_ref: r.child_text("DeploymentUnitRef").to_owned(),
+                    version: r.child_text("Version").to_owned(),
+                    current_state: r.child_text("CurrentState").to_owned(),
+                    resolved: bool_text(r.child_text("Resolved")),
+                    execution_unit_ref_list: r.child_text("ExecutionUnitRefList").to_owned(),
+                    start_time: r.child_text("StartTime").to_owned(),
+                    complete_time: r.child_text("CompleteTime").to_owned(),
+                    fault: fault_struct(r.child("Fault").or_else(|| r.child("FaultStruct"))),
+                })
+                .collect(),
+            command_key: command_key(rpc.child_text("CommandKey"), w),
+        }),
         "GetRPCMethods" => Body::GetRpcMethods,
         "InformResponse" => Body::InformResponse {
             max_envelopes: num(rpc, "MaxEnvelopes"),
         },
         "TransferCompleteResponse" => Body::TransferCompleteResponse,
         "AutonomousTransferCompleteResponse" => Body::AutonomousTransferCompleteResponse,
+        "DUStateChangeCompleteResponse" => Body::DuStateChangeCompleteResponse,
         "GetRPCMethodsResponse" => Body::GetRpcMethodsResponse {
             methods: rpc
                 .child("MethodList")
@@ -653,6 +788,45 @@ fn parse_body(rpc: &Elem, w: &mut Vec<String>) -> Result<Body, ParseError> {
                     .map_err(|e| invalid("ParameterKey", e))?,
             }
         }
+        "GetParameterAttributes" => Body::GetParameterAttributes {
+            names: rpc
+                .child("ParameterNames")
+                .into_iter()
+                .flat_map(|l| l.children.iter())
+                .filter_map(|s| match PathRef::parse(s.text.trim()) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        w.push(e.to_string());
+                        None
+                    }
+                })
+                .collect(),
+        },
+        "SetParameterAttributes" => Body::SetParameterAttributes {
+            attrs: rpc
+                .child("ParameterList")
+                .into_iter()
+                .flat_map(|l| l.children_named("SetParameterAttributesStruct"))
+                .filter_map(|a| match PathRef::parse(a.child_text("Name")) {
+                    Ok(name) => Some(SetParamAttribute {
+                        name,
+                        notification_change: bool_text(a.child_text("NotificationChange")),
+                        notification: num(a, "Notification"),
+                        access_list_change: bool_text(a.child_text("AccessListChange")),
+                        access_list: a
+                            .child("AccessList")
+                            .into_iter()
+                            .flat_map(|l| l.children.iter())
+                            .map(|s| s.text.trim().to_owned())
+                            .collect(),
+                    }),
+                    Err(e) => {
+                        w.push(e.to_string());
+                        None
+                    }
+                })
+                .collect(),
+        },
         "Download" => Body::Download(Download {
             command_key: CommandKey::try_from(rpc.child_text("CommandKey"))
                 .map_err(|e| invalid("CommandKey", e))?,
@@ -666,11 +840,60 @@ fn parse_body(rpc: &Elem, w: &mut Vec<String>) -> Result<Body, ParseError> {
             success_url: rpc.child_text("SuccessURL").to_owned(),
             failure_url: rpc.child_text("FailureURL").to_owned(),
         }),
+        "Upload" => Body::Upload(Upload {
+            command_key: CommandKey::try_from(rpc.child_text("CommandKey"))
+                .map_err(|e| invalid("CommandKey", e))?,
+            file_type: rpc.child_text("FileType").to_owned(),
+            url: rpc.child_text("URL").to_owned(),
+            username: rpc.child_text("Username").to_owned(),
+            password: rpc.child_text("Password").to_owned(),
+            delay_seconds: num(rpc, "DelaySeconds"),
+        }),
         "Reboot" => Body::Reboot {
             command_key: CommandKey::try_from(rpc.child_text("CommandKey"))
                 .map_err(|e| invalid("CommandKey", e))?,
         },
         "FactoryReset" => Body::FactoryReset,
+        "ScheduleInform" => Body::ScheduleInform {
+            delay_seconds: num(rpc, "DelaySeconds"),
+            command_key: CommandKey::try_from(rpc.child_text("CommandKey"))
+                .map_err(|e| invalid("CommandKey", e))?,
+        },
+        "ChangeDUState" => {
+            let mut operations = Vec::new();
+            for op in rpc.children_named("Operations") {
+                let raw_ty = op.attr("type").unwrap_or("");
+                let ty = raw_ty.rsplit_once(':').map_or(raw_ty, |(_, local)| local);
+                match ty {
+                    "InstallOpStruct" => operations.push(DuOperation::Install {
+                        url: op.child_text("URL").to_owned(),
+                        uuid: op.child_text("UUID").to_owned(),
+                        username: op.child_text("Username").to_owned(),
+                        password: op.child_text("Password").to_owned(),
+                        execution_env_ref: op.child_text("ExecutionEnvRef").to_owned(),
+                    }),
+                    "UpdateOpStruct" => operations.push(DuOperation::Update {
+                        uuid: op.child_text("UUID").to_owned(),
+                        version: op.child_text("Version").to_owned(),
+                        url: op.child_text("URL").to_owned(),
+                        username: op.child_text("Username").to_owned(),
+                        password: op.child_text("Password").to_owned(),
+                    }),
+                    "UninstallOpStruct" => operations.push(DuOperation::Uninstall {
+                        url: op.child_text("URL").to_owned(),
+                        uuid: op.child_text("UUID").to_owned(),
+                        version: op.child_text("Version").to_owned(),
+                        execution_env_ref: op.child_text("ExecutionEnvRef").to_owned(),
+                    }),
+                    other => w.push(format!("unknown ChangeDUState operation type: {other}")),
+                }
+            }
+            Body::ChangeDuState {
+                operations,
+                command_key: CommandKey::try_from(rpc.child_text("CommandKey"))
+                    .map_err(|e| invalid("CommandKey", e))?,
+            }
+        }
         "AddObject" | "DeleteObject" => {
             let object = ObjectPath::try_from(rpc.child_text("ObjectName"))
                 .map_err(|e| invalid("ObjectName", e))?;
@@ -705,13 +928,44 @@ fn parse_body(rpc: &Elem, w: &mut Vec<String>) -> Result<Body, ParseError> {
         "SetParameterValuesResponse" => Body::SetParameterValuesResponse {
             status: num(rpc, "Status"),
         },
+        "GetParameterAttributesResponse" => Body::GetParameterAttributesResponse {
+            attrs: rpc
+                .child("ParameterList")
+                .into_iter()
+                .flat_map(|l| l.children_named("ParameterAttributeStruct"))
+                .filter_map(|a| match PathRef::parse(a.child_text("Name")) {
+                    Ok(name) => Some(ParamAttribute {
+                        name,
+                        notification: num(a, "Notification"),
+                        access_list: a
+                            .child("AccessList")
+                            .into_iter()
+                            .flat_map(|l| l.children.iter())
+                            .map(|s| s.text.trim().to_owned())
+                            .collect(),
+                    }),
+                    Err(e) => {
+                        w.push(e.to_string());
+                        None
+                    }
+                })
+                .collect(),
+        },
+        "SetParameterAttributesResponse" => Body::SetParameterAttributesResponse,
         "DownloadResponse" => Body::DownloadResponse {
+            status: num(rpc, "Status"),
+            start_time: rpc.child_text("StartTime").to_owned(),
+            complete_time: rpc.child_text("CompleteTime").to_owned(),
+        },
+        "UploadResponse" => Body::UploadResponse {
             status: num(rpc, "Status"),
             start_time: rpc.child_text("StartTime").to_owned(),
             complete_time: rpc.child_text("CompleteTime").to_owned(),
         },
         "RebootResponse" => Body::RebootResponse,
         "FactoryResetResponse" => Body::FactoryResetResponse,
+        "ScheduleInformResponse" => Body::ScheduleInformResponse,
+        "ChangeDUStateResponse" => Body::ChangeDuStateResponse,
         "AddObjectResponse" => Body::AddObjectResponse {
             instance: num(rpc, "InstanceNumber"),
             status: num(rpc, "Status"),
@@ -930,12 +1184,35 @@ fn write_body(o: &mut String, body: &Body, opts: WriteOptions) {
             el(o, "StartTime", &t.start_time);
             el(o, "CompleteTime", &t.complete_time);
         }
+        Body::DuStateChangeComplete(d) => {
+            for r in &d.results {
+                o.push_str("<Results>");
+                el(o, "UUID", &r.uuid);
+                el(o, "DeploymentUnitRef", &r.deployment_unit_ref);
+                el(o, "Version", &r.version);
+                el(o, "CurrentState", &r.current_state);
+                el(o, "Resolved", if r.resolved { "true" } else { "false" });
+                el(o, "ExecutionUnitRefList", &r.execution_unit_ref_list);
+                el(o, "StartTime", &r.start_time);
+                el(o, "CompleteTime", &r.complete_time);
+                o.push_str("<Fault>");
+                el_num(o, "FaultCode", r.fault.code);
+                el(o, "FaultString", &r.fault.string);
+                o.push_str("</Fault>");
+                o.push_str("</Results>");
+            }
+            el(
+                o,
+                "CommandKey",
+                d.command_key.as_ref().map_or("", CommandKey::as_str),
+            );
+        }
         Body::InformResponse { max_envelopes } => el_num(o, "MaxEnvelopes", max_envelopes),
         Body::GetRpcMethodsResponse { methods } => {
             let m: Vec<&str> = methods.iter().map(String::as_str).collect();
             string_array(o, "MethodList", "string", &m);
         }
-        Body::GetParameterValues { names } => {
+        Body::GetParameterValues { names } | Body::GetParameterAttributes { names } => {
             let n: Vec<&str> = names.iter().map(PathRef::as_str).collect();
             string_array(o, "ParameterNames", "string", &n);
         }
@@ -960,6 +1237,40 @@ fn write_body(o: &mut String, body: &Body, opts: WriteOptions) {
             );
             el(o, "ParameterKey", key.as_str());
         }
+        Body::SetParameterAttributes { attrs } => {
+            let _ = write!(
+                o,
+                "<ParameterList soap-enc:arrayType=\"cwmp:SetParameterAttributesStruct[{}]\">",
+                attrs.len()
+            );
+            for a in attrs {
+                o.push_str("<SetParameterAttributesStruct>");
+                el(o, "Name", a.name.as_str());
+                el(
+                    o,
+                    "NotificationChange",
+                    if a.notification_change {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                );
+                el_num(o, "Notification", a.notification);
+                el(
+                    o,
+                    "AccessListChange",
+                    if a.access_list_change {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                );
+                let items: Vec<&str> = a.access_list.iter().map(String::as_str).collect();
+                string_array(o, "AccessList", "string", &items);
+                o.push_str("</SetParameterAttributesStruct>");
+            }
+            o.push_str("</ParameterList>");
+        }
         Body::Download(d) => {
             el(o, "CommandKey", d.command_key.as_str());
             el(o, "FileType", d.file_type.as_wire());
@@ -972,7 +1283,75 @@ fn write_body(o: &mut String, body: &Body, opts: WriteOptions) {
             el(o, "SuccessURL", &d.success_url);
             el(o, "FailureURL", &d.failure_url);
         }
+        Body::Upload(u) => {
+            el(o, "CommandKey", u.command_key.as_str());
+            el(o, "FileType", &u.file_type);
+            el(o, "URL", &u.url);
+            el(o, "Username", &u.username);
+            el(o, "Password", &u.password);
+            el_num(o, "DelaySeconds", u.delay_seconds);
+        }
         Body::Reboot { command_key } => el(o, "CommandKey", command_key.as_str()),
+        Body::ScheduleInform {
+            delay_seconds,
+            command_key,
+        } => {
+            el_num(o, "DelaySeconds", delay_seconds);
+            el(o, "CommandKey", command_key.as_str());
+        }
+        Body::ChangeDuState {
+            operations,
+            command_key,
+        } => {
+            for op in operations {
+                match op {
+                    DuOperation::Install {
+                        url,
+                        uuid,
+                        username,
+                        password,
+                        execution_env_ref,
+                    } => {
+                        o.push_str("<Operations xsi:type=\"cwmp:InstallOpStruct\">");
+                        el(o, "URL", url);
+                        el(o, "UUID", uuid);
+                        el(o, "Username", username);
+                        el(o, "Password", password);
+                        el(o, "ExecutionEnvRef", execution_env_ref);
+                        o.push_str("</Operations>");
+                    }
+                    DuOperation::Update {
+                        uuid,
+                        version,
+                        url,
+                        username,
+                        password,
+                    } => {
+                        o.push_str("<Operations xsi:type=\"cwmp:UpdateOpStruct\">");
+                        el(o, "UUID", uuid);
+                        el(o, "Version", version);
+                        el(o, "URL", url);
+                        el(o, "Username", username);
+                        el(o, "Password", password);
+                        o.push_str("</Operations>");
+                    }
+                    DuOperation::Uninstall {
+                        url,
+                        uuid,
+                        version,
+                        execution_env_ref,
+                    } => {
+                        o.push_str("<Operations xsi:type=\"cwmp:UninstallOpStruct\">");
+                        el(o, "URL", url);
+                        el(o, "UUID", uuid);
+                        el(o, "Version", version);
+                        el(o, "ExecutionEnvRef", execution_env_ref);
+                        o.push_str("</Operations>");
+                    }
+                }
+            }
+            el(o, "CommandKey", command_key.as_str());
+        }
         Body::AddObject { object, key } | Body::DeleteObject { object, key } => {
             el(o, "ObjectName", object.as_str());
             el(o, "ParameterKey", key.as_str());
@@ -999,10 +1378,31 @@ fn write_body(o: &mut String, body: &Body, opts: WriteOptions) {
             }
             o.push_str("</ParameterList>");
         }
+        Body::GetParameterAttributesResponse { attrs } => {
+            let _ = write!(
+                o,
+                "<ParameterList soap-enc:arrayType=\"cwmp:ParameterAttributeStruct[{}]\">",
+                attrs.len()
+            );
+            for a in attrs {
+                o.push_str("<ParameterAttributeStruct>");
+                el(o, "Name", a.name.as_str());
+                el_num(o, "Notification", a.notification);
+                let items: Vec<&str> = a.access_list.iter().map(String::as_str).collect();
+                string_array(o, "AccessList", "string", &items);
+                o.push_str("</ParameterAttributeStruct>");
+            }
+            o.push_str("</ParameterList>");
+        }
         Body::SetParameterValuesResponse { status } | Body::DeleteObjectResponse { status } => {
             el_num(o, "Status", status);
         }
         Body::DownloadResponse {
+            status,
+            start_time,
+            complete_time,
+        }
+        | Body::UploadResponse {
             status,
             start_time,
             complete_time,
@@ -1018,19 +1418,24 @@ fn write_body(o: &mut String, body: &Body, opts: WriteOptions) {
         Body::GetRpcMethods
         | Body::TransferCompleteResponse
         | Body::AutonomousTransferCompleteResponse
+        | Body::DuStateChangeCompleteResponse
+        | Body::SetParameterAttributesResponse
         | Body::FactoryReset
         | Body::RebootResponse
         | Body::FactoryResetResponse
+        | Body::ScheduleInformResponse
+        | Body::ChangeDuStateResponse
         | Body::Fault(_) => {}
     }
 }
 
 /// RPC methods the ACS supports (§A.4.1, SD-17).
-pub const ACS_METHODS: [&str; 4] = [
+pub const ACS_METHODS: [&str; 5] = [
     "Inform",
     "GetRPCMethods",
     "TransferComplete",
     "AutonomousTransferComplete",
+    "DUStateChangeComplete",
 ];
 
 #[cfg(test)]
@@ -1097,5 +1502,107 @@ mod tests {
             )
             .contains("<NextLevel>1</NextLevel>")
         );
+    }
+
+    #[test]
+    fn extended_rpcs_roundtrip() {
+        let cases = vec![
+            Body::GetParameterAttributes {
+                names: vec![PathRef::parse("Device.DeviceInfo.SoftwareVersion").unwrap()],
+            },
+            Body::GetParameterAttributesResponse {
+                attrs: vec![ParamAttribute {
+                    name: PathRef::parse("Device.DeviceInfo.SoftwareVersion").unwrap(),
+                    notification: 2,
+                    access_list: vec!["Subscriber".into()],
+                }],
+            },
+            Body::SetParameterAttributes {
+                attrs: vec![SetParamAttribute {
+                    name: PathRef::parse("Device.DeviceInfo.").unwrap(),
+                    notification_change: true,
+                    notification: 1,
+                    access_list_change: true,
+                    access_list: vec!["Subscriber".into()],
+                }],
+            },
+            Body::SetParameterAttributesResponse,
+            Body::Upload(Upload {
+                command_key: CommandKey::try_from("up-1").unwrap(),
+                file_type: "1 Vendor Configuration File".into(),
+                url: "https://acs.example/uploads/1/tok".into(),
+                username: "u".into(),
+                password: "p".into(),
+                delay_seconds: 5,
+            }),
+            Body::UploadResponse {
+                status: 1,
+                start_time: "2026-01-01T00:00:00Z".into(),
+                complete_time: "2026-01-01T00:00:02Z".into(),
+            },
+            Body::ScheduleInform {
+                delay_seconds: 60,
+                command_key: CommandKey::try_from("sched-1").unwrap(),
+            },
+            Body::ScheduleInformResponse,
+            Body::ChangeDuState {
+                operations: vec![
+                    DuOperation::Install {
+                        url: "https://pkg.example/app.ipk".into(),
+                        uuid: "11111111-2222-3333-4444-555555555555".into(),
+                        username: "u".into(),
+                        password: "p".into(),
+                        execution_env_ref: "Device.SoftwareModules.ExecEnv.1.".into(),
+                    },
+                    DuOperation::Update {
+                        uuid: "11111111-2222-3333-4444-555555555555".into(),
+                        version: "2.0".into(),
+                        url: "https://pkg.example/app-2.ipk".into(),
+                        username: String::new(),
+                        password: String::new(),
+                    },
+                    DuOperation::Uninstall {
+                        url: String::new(),
+                        uuid: "11111111-2222-3333-4444-555555555555".into(),
+                        version: "2.0".into(),
+                        execution_env_ref: "Device.SoftwareModules.ExecEnv.1.".into(),
+                    },
+                ],
+                command_key: CommandKey::try_from("du-1").unwrap(),
+            },
+            Body::ChangeDuStateResponse,
+            Body::DuStateChangeComplete(DuStateChangeComplete {
+                results: vec![DuOpResult {
+                    uuid: "11111111-2222-3333-4444-555555555555".into(),
+                    deployment_unit_ref: "Device.SoftwareModules.DeploymentUnit.1.".into(),
+                    version: "1.0".into(),
+                    current_state: "Installed".into(),
+                    resolved: true,
+                    execution_unit_ref_list: "Device.SoftwareModules.ExecutionUnit.1.".into(),
+                    start_time: "2026-01-01T00:00:00Z".into(),
+                    complete_time: "2026-01-01T00:00:05Z".into(),
+                    fault: FaultStruct {
+                        code: 0,
+                        string: String::new(),
+                    },
+                }],
+                command_key: Some(CommandKey::try_from("du-1").unwrap()),
+            }),
+            Body::DuStateChangeCompleteResponse,
+        ];
+        for body in cases {
+            let env = Envelope {
+                version: CwmpVersion::V1_4,
+                header: Header {
+                    id: Some("id-1".into()),
+                    hold_requests: false,
+                },
+                body,
+                warnings: vec![],
+            };
+            let xml = write(&env);
+            let parsed = parse(&xml, false).unwrap();
+            assert_eq!(parsed, env, "failed roundtrip for {xml}");
+        }
     }
 }

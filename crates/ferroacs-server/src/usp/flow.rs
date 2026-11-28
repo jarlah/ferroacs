@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use anyhow::Context as _;
+use ferroacs_model::api::DeviceCommandKind;
 use ferroacs_model::device::{FileKind, Protocol};
 use ferroacs_model::ids::{
     DeviceId, JobId, Oui, ParameterKey, ProductClass, SerialNumber, SoftwareVersion,
@@ -12,12 +13,14 @@ use ferroacs_model::ids::{
 use ferroacs_model::job::{DeviceJobStatus, Expectation, JobKind};
 use ferroacs_model::param::{DataModelRoot, ParamType, ParameterPath, ParameterTree, TypedValue};
 use ferroacs_model::provision::{Action, ReadPlan};
+use ferroacs_storage::commands;
 use ferroacs_storage::devices::{self, Reported};
 use ferroacs_storage::usp as store;
 use ferroacs_usp::message::{Inbound, Notification, Request, Resp};
 use ferroacs_usp::mtp::ReplyTo;
 use ferroacs_usp::round::{self, Idle, Outcome, Round, Stored};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use time::OffsetDateTime;
 
 use crate::app::AppState;
@@ -52,6 +55,11 @@ pub enum Phase {
     Executing {
         action: Action,
     },
+    Command {
+        command_id: i64,
+        kind: Box<DeviceCommandKind>,
+        deleted_path: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +75,8 @@ pub struct Data {
     pub pending_verified: bool,
     pub job: Option<(JobId, JobKind)>,
     pub job_ok_on_success: bool,
+    #[serde(default)]
+    pub rebooting: bool,
 }
 
 fn identity(endpoint: &DeviceId, n: Option<&Notification>) -> Registrant {
@@ -150,6 +160,55 @@ pub async fn start(
         Trigger::Notify(n) => Some(n),
         Trigger::Connect | Trigger::Kick => None,
     };
+    // Process side-effects of incoming notifications immediately, even if another round is active.
+    match notification {
+        Some(Notification::ValueChange { path, value }) => {
+            if let Ok(pp) = ParameterPath::try_from(path.as_str()) {
+                provisioning::merge_values(
+                    state,
+                    device,
+                    [(pp, value.clone(), ParamType::String)],
+                    [],
+                )
+                .await?;
+            }
+        }
+        Some(Notification::OperationComplete {
+            obj_path,
+            command,
+            command_key,
+            result,
+        }) if !command_key.is_empty() => {
+            let (meta, err) = match result {
+                Ok(out) => (
+                    Some(json!({
+                        "obj_path": obj_path,
+                        "command": command,
+                        "output_args": out,
+                    })),
+                    None,
+                ),
+                Err((code, msg)) => (
+                    Some(json!({
+                        "obj_path": obj_path,
+                        "command": command,
+                        "err_code": code,
+                        "err_msg": msg,
+                    })),
+                    Some(format!("OperationComplete fault {code}: {msg}")),
+                ),
+            };
+            commands::finish_by_command_key(
+                &state.pool,
+                device,
+                command_key,
+                meta.as_ref(),
+                err.as_deref(),
+            )
+            .await?;
+        }
+        _ => {}
+    }
     if store::round_in_progress(&state.pool, device).await? {
         if let Some(n) = notification {
             let f = facts(Some(n));
@@ -198,9 +257,10 @@ pub async fn start(
         pending_verified: false,
         job: None,
         job_ok_on_success: false,
+        rebooting: false,
     };
     let prefix = format!("fa{:08x}", rand::random::<u32>());
-    advance(state, round::begin(prefix, data), p, None).await?;
+    Box::pin(advance(state, round::begin(prefix, data), p, None)).await?;
     Ok(true)
 }
 
@@ -220,7 +280,7 @@ pub async fn resume(state: &AppState, device: &DeviceId, inbound: Inbound) -> an
             let Some(p) = provisioning::prepare(state, device).await? else {
                 return Ok(());
             };
-            advance(state, idle, p, Some(outcome)).await
+            Box::pin(advance(state, idle, p, Some(outcome))).await
         }
         Err((data, e)) => {
             tracing::warn!(device = %device, error = %e, "USP protocol error; round ended");
@@ -715,6 +775,25 @@ async fn advance(
                 }
                 return next_action(state, r, &p).await;
             }
+            (
+                Phase::Command {
+                    command_id,
+                    kind,
+                    deleted_path,
+                },
+                Some(o),
+            ) => {
+                on_command_result(
+                    state,
+                    &device,
+                    command_id,
+                    &kind,
+                    deleted_path.as_deref(),
+                    o,
+                )
+                .await?;
+                return next_command(state, r, &p).await;
+            }
             (phase, o) => {
                 r.data.finish.error = Some(format!("unexpected {o:?} in {phase:?}"));
                 return finish(state, r, &p).await;
@@ -784,6 +863,9 @@ async fn next_action(
         }
         match req {
             Some(req) => {
+                if matches!(action, Action::Reboot { .. } | Action::FactoryReset) {
+                    r.data.rebooting = true;
+                }
                 r.data.phase = Phase::Executing { action };
                 return send(state, r, &req).await;
             }
@@ -795,5 +877,292 @@ async fn next_action(
             }
         }
     }
-    finish(state, r, p).await
+    if r.data.rebooting {
+        return finish(state, r, p).await;
+    }
+    next_command(state, r, p).await
+}
+
+fn format_usp_error(code: u32, message: &str, param_errs: &[(String, u32, String)]) -> String {
+    let detail: Vec<String> = param_errs
+        .iter()
+        .map(|(p, c, m)| format!("{p}: {c} {m}"))
+        .collect();
+    if detail.is_empty() {
+        format!("USP error {code}: {message}")
+    } else {
+        format!("USP error {code}: {message} ({})", detail.join("; "))
+    }
+}
+
+fn find_subscription_path(tree: &ParameterTree, sub_id: &str) -> Option<String> {
+    tree.iter().find_map(|(p, e)| {
+        let s = p.as_str();
+        (s.starts_with("Device.LocalAgent.Subscription.") && s.ends_with(".ID") && e.v == sub_id)
+            .then(|| s.trim_end_matches("ID").to_owned())
+    })
+}
+
+fn build_usp_command(
+    kind: &DeviceCommandKind,
+    command_key: &str,
+    tree: &ParameterTree,
+) -> Result<(Request, Option<String>), String> {
+    match kind {
+        DeviceCommandKind::AddObject { object, params } => Ok((
+            Request::Add {
+                obj_path: object.clone(),
+                params: params.clone(),
+            },
+            None,
+        )),
+        DeviceCommandKind::DeleteObject { object } => Ok((
+            Request::Delete {
+                paths: vec![object.clone()],
+            },
+            Some(object.clone()),
+        )),
+        DeviceCommandKind::Operate { command, args } => Ok((
+            Request::Operate {
+                command: command.clone(),
+                command_key: command_key.to_owned(),
+                args: args.clone(),
+            },
+            None,
+        )),
+        DeviceCommandKind::GetInstances {
+            paths,
+            first_level_only,
+        } => Ok((
+            Request::GetInstances {
+                paths: paths.clone(),
+                first_level_only: *first_level_only,
+            },
+            None,
+        )),
+        DeviceCommandKind::GetSupportedProtocol => Ok((
+            Request::GetSupportedProtocol {
+                versions: "1.0,1.1,1.2,1.3,1.4,1.5".into(),
+            },
+            None,
+        )),
+        DeviceCommandKind::Subscribe {
+            id,
+            notif_type,
+            reference_list,
+            persistent,
+        } => {
+            let mut params = BTreeMap::new();
+            params.insert("Enable".into(), "true".into());
+            params.insert("ID".into(), id.clone());
+            params.insert("NotifType".into(), notif_type.clone());
+            params.insert("ReferenceList".into(), reference_list.clone());
+            params.insert("Persistent".into(), persistent.to_string());
+            Ok((
+                Request::Add {
+                    obj_path: "Device.LocalAgent.Subscription.".into(),
+                    params,
+                },
+                None,
+            ))
+        }
+        DeviceCommandKind::Unsubscribe { id } => {
+            let path = find_subscription_path(tree, id)
+                .ok_or_else(|| format!("subscription '{id}' not found on device"))?;
+            Ok((
+                Request::Delete {
+                    paths: vec![path.clone()],
+                },
+                Some(path),
+            ))
+        }
+        DeviceCommandKind::GetAttributes { .. }
+        | DeviceCommandKind::SetAttributes { .. }
+        | DeviceCommandKind::Upload { .. }
+        | DeviceCommandKind::ScheduleInform { .. }
+        | DeviceCommandKind::ChangeDuState { .. } => {
+            Err("command requires CWMP (TR-069), not USP".into())
+        }
+    }
+}
+
+async fn next_command(
+    state: &AppState,
+    mut r: Round<Idle, Data>,
+    p: &Prepared,
+) -> anyhow::Result<()> {
+    let tree = devices::load_params(&state.pool, &r.data.device_id).await?;
+    loop {
+        let Some((cmd, _)) = commands::claim_next(&state.pool, &r.data.device_id).await? else {
+            return finish(state, r, p).await;
+        };
+        let ck = cmd
+            .command_key
+            .clone()
+            .unwrap_or_else(|| format!("cmd-{}", cmd.id));
+        match build_usp_command(&cmd.payload, &ck, &tree) {
+            Ok((req, deleted_path)) => {
+                r.data.phase = Phase::Command {
+                    command_id: cmd.id,
+                    kind: Box::new(cmd.payload),
+                    deleted_path,
+                };
+                return send(state, r, &req).await;
+            }
+            Err(err) => {
+                commands::fail(&state.pool, cmd.id, &err, None).await?;
+            }
+        }
+    }
+}
+
+async fn on_command_result(
+    state: &AppState,
+    device: &DeviceId,
+    command_id: i64,
+    kind: &DeviceCommandKind,
+    deleted_path: Option<&str>,
+    outcome: Outcome,
+) -> anyhow::Result<()> {
+    match (kind, outcome) {
+        (
+            _,
+            Outcome::Error {
+                code,
+                message,
+                param_errs,
+            },
+        ) => {
+            let msg = format_usp_error(code, &message, &param_errs);
+            commands::fail(&state.pool, command_id, &msg, None).await?;
+        }
+        (DeviceCommandKind::AddObject { .. }, Outcome::Ok(Resp::Add { created, failures })) => {
+            if failures.is_empty() {
+                commands::complete(&state.pool, command_id, &json!({ "created": created })).await?;
+            } else {
+                commands::fail(
+                    &state.pool,
+                    command_id,
+                    &format!("Add failed: {failures:?}"),
+                    Some(&json!({ "created": created, "failures": failures })),
+                )
+                .await?;
+            }
+        }
+        (
+            DeviceCommandKind::Subscribe {
+                id,
+                notif_type,
+                reference_list,
+                ..
+            },
+            Outcome::Ok(Resp::Add { created, failures }),
+        ) => {
+            if failures.is_empty() {
+                if let Some(inst) = created.first() {
+                    let mut kvs = Vec::new();
+                    for (k, v) in [
+                        ("ID", id.as_str()),
+                        ("NotifType", notif_type.as_str()),
+                        ("ReferenceList", reference_list.as_str()),
+                        ("Enable", "true"),
+                    ] {
+                        if let Ok(pp) = ParameterPath::try_from(format!("{inst}{k}").as_str()) {
+                            kvs.push((pp, v.to_owned(), ParamType::String));
+                        }
+                    }
+                    provisioning::merge_values(state, device, kvs, []).await?;
+                }
+                commands::complete(&state.pool, command_id, &json!({ "created": created })).await?;
+            } else {
+                commands::fail(
+                    &state.pool,
+                    command_id,
+                    &format!("Subscribe failed: {failures:?}"),
+                    Some(&json!({ "created": created, "failures": failures })),
+                )
+                .await?;
+            }
+        }
+        (
+            DeviceCommandKind::DeleteObject { .. } | DeviceCommandKind::Unsubscribe { .. },
+            Outcome::Ok(Resp::Delete { failures }),
+        ) => {
+            if failures.is_empty() {
+                if let Some(path) = deleted_path {
+                    devices::prune_objects(&state.pool, device, &[path.to_owned()]).await?;
+                }
+                commands::complete(&state.pool, command_id, &json!({ "ok": true })).await?;
+            } else {
+                commands::fail(
+                    &state.pool,
+                    command_id,
+                    &format!("Delete failed: {failures:?}"),
+                    Some(&json!({ "failures": failures })),
+                )
+                .await?;
+            }
+        }
+        (DeviceCommandKind::Operate { .. }, Outcome::Ok(Resp::Operate { result })) => {
+            match result {
+                Ok(Some(output_args)) => {
+                    commands::complete(
+                        &state.pool,
+                        command_id,
+                        &json!({ "output_args": output_args }),
+                    )
+                    .await?;
+                }
+                Ok(None) => {
+                    // Async command: OperationComplete notification will finish it.
+                }
+                Err((code, msg)) => {
+                    commands::fail(
+                        &state.pool,
+                        command_id,
+                        &format!("Operate failed {code}: {msg}"),
+                        None,
+                    )
+                    .await?;
+                }
+            }
+        }
+        (
+            DeviceCommandKind::GetInstances { .. },
+            Outcome::Ok(Resp::GetInstances { instances, errors }),
+        ) => {
+            let list: Vec<serde_json::Value> = instances
+                .into_iter()
+                .map(|(path, unique_keys)| json!({ "path": path, "unique_keys": unique_keys }))
+                .collect();
+            let val = json!({ "instances": list, "errors": errors });
+            if list.is_empty() && !errors.is_empty() {
+                commands::fail(
+                    &state.pool,
+                    command_id,
+                    &format!("GetInstances errors: {errors:?}"),
+                    Some(&val),
+                )
+                .await?;
+            } else {
+                commands::complete(&state.pool, command_id, &val).await?;
+            }
+        }
+        (
+            DeviceCommandKind::GetSupportedProtocol,
+            Outcome::Ok(Resp::GetSupportedProtocol { versions }),
+        ) => {
+            commands::complete(&state.pool, command_id, &json!({ "versions": versions })).await?;
+        }
+        (kind, Outcome::Ok(other)) => {
+            commands::fail(
+                &state.pool,
+                command_id,
+                &format!("unexpected response {other:?} for {}", kind.kind_name()),
+                None,
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }

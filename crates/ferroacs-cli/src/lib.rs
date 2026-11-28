@@ -282,6 +282,135 @@ pub enum DeviceCmd {
         #[arg(long, default_value_t = 100)]
         limit: i64,
     },
+    /// Create a multi-instance object (CWMP `AddObject` / USP `Add`).
+    AddObject {
+        id: String,
+        object: String,
+        /// Optional initial parameter `Key=Value` pairs.
+        #[arg(long = "param")]
+        params: Vec<String>,
+        #[arg(long)]
+        kick: bool,
+    },
+    /// Delete a multi-instance object (CWMP `DeleteObject` / USP `Delete`).
+    DeleteObject {
+        id: String,
+        object: String,
+        #[arg(long)]
+        kick: bool,
+    },
+    /// Execute a USP `Operate` command (e.g. `Device.SelfTestDiagnostics()`).
+    Operate {
+        id: String,
+        command: String,
+        /// Optional input arguments as `Key=Value` pairs.
+        #[arg(long = "arg")]
+        args: Vec<String>,
+        #[arg(long)]
+        kick: bool,
+    },
+    /// Query existing object instances (USP `GetInstances` / CWMP `GetParameterNames`).
+    GetInstances {
+        id: String,
+        paths: Vec<String>,
+        #[arg(long)]
+        first_level_only: bool,
+        #[arg(long)]
+        kick: bool,
+    },
+    /// Query CWMP parameter notification/access attributes (`GetParameterAttributes`).
+    GetAttributes {
+        id: String,
+        names: Vec<String>,
+        #[arg(long)]
+        kick: bool,
+    },
+    /// Set CWMP parameter notification/access attributes (`SetParameterAttributes`).
+    SetAttributes {
+        id: String,
+        name: String,
+        /// Notification level: 0 = off, 1 = passive, 2 = active.
+        #[arg(long)]
+        notification: Option<u8>,
+        /// Comma-separated access list entries (e.g. `Subscriber`).
+        #[arg(long)]
+        access_list: Option<String>,
+        #[arg(long)]
+        kick: bool,
+    },
+    /// Request a CWMP `Upload` from the device to the ACS.
+    Upload {
+        id: String,
+        #[arg(long, default_value = "1 Vendor Configuration File")]
+        file_type: String,
+        #[arg(long, default_value_t = 0)]
+        delay_seconds: u32,
+        #[arg(long)]
+        kick: bool,
+    },
+    /// Request a CWMP `ScheduleInform`.
+    ScheduleInform {
+        id: String,
+        delay_seconds: u32,
+        #[arg(long)]
+        kick: bool,
+    },
+    /// Queue a CWMP `ChangeDUState` operation (`install`, `update`, `uninstall`).
+    ChangeDuState {
+        id: String,
+        #[arg(long)]
+        op: String,
+        #[arg(long, default_value = "")]
+        url: String,
+        #[arg(long, default_value = "")]
+        uuid: String,
+        #[arg(long, default_value = "")]
+        version: String,
+        #[arg(long, default_value = "")]
+        username: String,
+        #[arg(long, default_value = "")]
+        password: String,
+        #[arg(long, default_value = "")]
+        exec_env: String,
+        #[arg(long)]
+        kick: bool,
+    },
+    /// Query USP supported protocol versions (`GetSupportedProtocol`).
+    SupportedProtocol {
+        id: String,
+        #[arg(long)]
+        kick: bool,
+    },
+    /// Create a USP subscription (`Device.LocalAgent.Subscription.`).
+    Subscribe {
+        id: String,
+        sub_id: String,
+        #[arg(long, default_value = "ValueChange")]
+        notif_type: String,
+        #[arg(long)]
+        reference_list: String,
+        #[arg(long, default_value_t = true)]
+        persistent: bool,
+        #[arg(long)]
+        kick: bool,
+    },
+    /// Delete a USP subscription by its `ID`.
+    Unsubscribe {
+        id: String,
+        sub_id: String,
+        #[arg(long)]
+        kick: bool,
+    },
+    /// List on-demand commands for a device.
+    Commands {
+        id: String,
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+    },
+    /// Show one on-demand command by ID.
+    Command {
+        command_id: i64,
+    },
     Delete {
         id: String,
     },
@@ -553,6 +682,17 @@ fn typed(ty: &str, v: &str) -> Value {
     json!({ "t": ty, "v": v })
 }
 
+fn parse_kv_pairs(items: &[String]) -> anyhow::Result<serde_json::Map<String, Value>> {
+    let mut map = serde_json::Map::new();
+    for item in items {
+        let Some((k, v)) = item.split_once('=') else {
+            bail!("expected Key=Value pair, got '{item}'");
+        };
+        map.insert(k.to_owned(), Value::String(v.to_owned()));
+    }
+    Ok(map)
+}
+
 /// Runs a parsed command and returns what to print.
 #[allow(clippy::too_many_lines)]
 pub async fn run(cli: Cli) -> anyhow::Result<String> {
@@ -722,6 +862,127 @@ pub async fn run(cli: Cli) -> anyhow::Result<String> {
                 DeviceCmd::SessionLog { id, limit } => {
                     api.get(&format!("/devices/{}/session-log?limit={limit}", seg(&id)))
                         .await?
+                }
+                DeviceCmd::AddObject { id, object, params, kick } => {
+                    let map = parse_kv_pairs(&params)?;
+                    api.post(
+                        &format!("/devices/{}/commands", seg(&id)),
+                        &json!({"kind": "add_object", "object": object, "params": map, "kick": kick}),
+                    )
+                    .await?
+                }
+                DeviceCmd::DeleteObject { id, object, kick } => {
+                    api.post(
+                        &format!("/devices/{}/commands", seg(&id)),
+                        &json!({"kind": "delete_object", "object": object, "kick": kick}),
+                    )
+                    .await?
+                }
+                DeviceCmd::Operate { id, command, args, kick } => {
+                    let map = parse_kv_pairs(&args)?;
+                    api.post(
+                        &format!("/devices/{}/commands", seg(&id)),
+                        &json!({"kind": "operate", "command": command, "args": map, "kick": kick}),
+                    )
+                    .await?
+                }
+                DeviceCmd::GetInstances { id, paths, first_level_only, kick } => {
+                    let paths = if paths.is_empty() { vec!["Device.".to_owned()] } else { paths };
+                    api.post(
+                        &format!("/devices/{}/commands", seg(&id)),
+                        &json!({"kind": "get_instances", "paths": paths, "first_level_only": first_level_only, "kick": kick}),
+                    )
+                    .await?
+                }
+                DeviceCmd::GetAttributes { id, names, kick } => {
+                    api.post(
+                        &format!("/devices/{}/commands", seg(&id)),
+                        &json!({"kind": "get_attributes", "names": names, "kick": kick}),
+                    )
+                    .await?
+                }
+                DeviceCmd::SetAttributes { id, name, notification, access_list, kick } => {
+                    let acl: Vec<String> = access_list
+                        .as_deref()
+                        .map(|s| s.split(',').filter(|x| !x.is_empty()).map(str::to_owned).collect())
+                        .unwrap_or_default();
+                    api.post(
+                        &format!("/devices/{}/commands", seg(&id)),
+                        &json!({
+                            "kind": "set_attributes",
+                            "attrs": [{
+                                "name": name,
+                                "notification_change": notification.is_some(),
+                                "notification": notification.unwrap_or(0),
+                                "access_list_change": access_list.is_some(),
+                                "access_list": acl,
+                            }],
+                            "kick": kick,
+                        }),
+                    )
+                    .await?
+                }
+                DeviceCmd::Upload { id, file_type, delay_seconds, kick } => {
+                    api.post(
+                        &format!("/devices/{}/commands", seg(&id)),
+                        &json!({"kind": "upload", "file_type": file_type, "delay_seconds": delay_seconds, "kick": kick}),
+                    )
+                    .await?
+                }
+                DeviceCmd::ScheduleInform { id, delay_seconds, kick } => {
+                    api.post(
+                        &format!("/devices/{}/commands", seg(&id)),
+                        &json!({"kind": "schedule_inform", "delay_seconds": delay_seconds, "kick": kick}),
+                    )
+                    .await?
+                }
+                DeviceCmd::ChangeDuState { id, op, url, uuid, version, username, password, exec_env, kick } => {
+                    let op_json = match op.to_ascii_lowercase().as_str() {
+                        "install" => json!({"op": "install", "url": url, "uuid": uuid, "username": username, "password": password, "execution_env_ref": exec_env}),
+                        "update" => json!({"op": "update", "uuid": uuid, "version": version, "url": url, "username": username, "password": password}),
+                        "uninstall" => json!({"op": "uninstall", "url": url, "uuid": uuid, "version": version, "execution_env_ref": exec_env}),
+                        other => bail!("unknown --op '{other}' (expected install, update, or uninstall)"),
+                    };
+                    api.post(
+                        &format!("/devices/{}/commands", seg(&id)),
+                        &json!({"kind": "change_du_state", "operations": [op_json], "kick": kick}),
+                    )
+                    .await?
+                }
+                DeviceCmd::SupportedProtocol { id, kick } => {
+                    api.post(
+                        &format!("/devices/{}/commands", seg(&id)),
+                        &json!({"kind": "get_supported_protocol", "kick": kick}),
+                    )
+                    .await?
+                }
+                DeviceCmd::Subscribe { id, sub_id, notif_type, reference_list, persistent, kick } => {
+                    api.post(
+                        &format!("/devices/{}/commands", seg(&id)),
+                        &json!({
+                            "kind": "subscribe",
+                            "id": sub_id,
+                            "notif_type": notif_type,
+                            "reference_list": reference_list,
+                            "persistent": persistent,
+                            "kick": kick,
+                        }),
+                    )
+                    .await?
+                }
+                DeviceCmd::Unsubscribe { id, sub_id, kick } => {
+                    api.post(
+                        &format!("/devices/{}/commands", seg(&id)),
+                        &json!({"kind": "unsubscribe", "id": sub_id, "kick": kick}),
+                    )
+                    .await?
+                }
+                DeviceCmd::Commands { id, limit } => {
+                    api.get(&format!("/devices/{}/commands?limit={limit}", seg(&id)))
+                        .await?
+                }
+                DeviceCmd::Command { command_id } => {
+                    api.get(&format!("/commands/{command_id}")).await?
                 }
                 DeviceCmd::Delete { id } => api.delete(&format!("/devices/{}", seg(&id))).await?,
             }

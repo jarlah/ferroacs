@@ -4,16 +4,21 @@
 use std::collections::VecDeque;
 
 use anyhow::Context as _;
-use ferroacs_cwmp::message::{Download, Envelope, FileType};
+use ferroacs_cwmp::message::{
+    Download, DuOperation, Envelope, FileType, SetParamAttribute, Upload,
+};
 use ferroacs_cwmp::session::{AcsRequest, AcsTurn, CpeResponse, Finished, Session, Stored};
+use ferroacs_model::api::{DeviceCommandKind, DuOpInput};
 use ferroacs_model::device::{FileKind, ProvisioningMode};
-use ferroacs_model::ids::{DeviceId, JobId};
+use ferroacs_model::ids::{CommandKey, DeviceId, JobId, ParameterKey};
 use ferroacs_model::job::{DeviceJobStatus, Expectation, JobKind};
-use ferroacs_model::param::{ObjectPath, PathRef};
+use ferroacs_model::param::{ObjectPath, ParameterPath, PathRef, TypedValue};
 use ferroacs_model::provision::{Action, ReadPlan};
+use ferroacs_storage::commands;
 use ferroacs_storage::devices::Bundle;
 use ferroacs_storage::sessions::SessionId;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::app::AppState;
 use crate::provisioning::{self, Finish, Prepared, SessionFacts};
@@ -30,6 +35,17 @@ pub enum Phase {
     DiscoverValues,
     /// An action is outstanding.
     Executing { action: Action },
+    /// An on-demand device command RPC is outstanding.
+    Command {
+        command_id: i64,
+        kind: Box<DeviceCommandKind>,
+    },
+    /// Follow-up SPV for initial parameters of an `AddObject` command.
+    CommandSetParams {
+        command_id: i64,
+        object: String,
+        instance: u32,
+    },
     /// Device unknown and not registered: end after InformResponse.
     Rejected,
 }
@@ -62,6 +78,9 @@ pub struct Data {
     /// `next_level_0_in_gpn` quirk active for this session (P-20).
     #[serde(default)]
     pub next_level_numeric: bool,
+    /// Skip on-demand commands after sending Reboot / FactoryReset.
+    #[serde(default)]
+    pub rebooting: bool,
 }
 
 impl Data {
@@ -245,6 +264,49 @@ pub async fn step(
             on_action_result(&mut s.data, &p, &action, r);
             next_action(state, s, &p).await
         }
+        (Phase::Command { command_id, kind }, Some(r)) => {
+            on_command_result(state, s, &p, command_id, *kind, r).await
+        }
+        (
+            Phase::CommandSetParams {
+                command_id,
+                object,
+                instance,
+            },
+            Some(r),
+        ) => {
+            let path = format!("{object}{instance}.");
+            match r {
+                CpeResponse::SetParameterValues { status } => {
+                    commands::complete(
+                        &state.pool,
+                        command_id,
+                        &json!({ "instance": instance, "path": path, "status": status }),
+                    )
+                    .await?;
+                }
+                CpeResponse::Fault(f) => {
+                    let msg = format_fault(&f);
+                    commands::fail(
+                        &state.pool,
+                        command_id,
+                        &format!("created {path} but SetParameterValues failed: {msg}"),
+                        Some(&json!({ "instance": instance, "path": path })),
+                    )
+                    .await?;
+                }
+                other => {
+                    commands::fail(
+                        &state.pool,
+                        command_id,
+                        &format!("unexpected response {other:?} after AddObject"),
+                        Some(&json!({ "instance": instance, "path": path })),
+                    )
+                    .await?;
+                }
+            }
+            next_command(state, s, &p).await
+        }
         (phase, r) => {
             s.data.finish.error = Some(format!("unexpected response {r:?} in phase {phase:?}"));
             finish(state, s, Some(&p)).await
@@ -394,7 +456,10 @@ async fn next_action(
     p: &Prepared,
 ) -> anyhow::Result<Next> {
     let Some(action) = s.data.queue.pop_front() else {
-        return finish(state, s, Some(p)).await;
+        if s.data.rebooting {
+            return finish(state, s, Some(p)).await;
+        }
+        return next_command(state, s, p).await;
     };
     let req = match &action {
         Action::Set { values, key } => AcsRequest::SetParameterValues {
@@ -402,11 +467,326 @@ async fn next_action(
             key: key.clone(),
         },
         Action::Download { file, command_key } => download_request(state, file, command_key),
-        Action::Reboot { command_key } => AcsRequest::Reboot {
-            command_key: command_key.clone(),
-        },
-        Action::FactoryReset => AcsRequest::FactoryReset,
+        Action::Reboot { command_key } => {
+            s.data.rebooting = true;
+            AcsRequest::Reboot {
+                command_key: command_key.clone(),
+            }
+        }
+        Action::FactoryReset => {
+            s.data.rebooting = true;
+            AcsRequest::FactoryReset
+        }
     };
     s.data.phase = Phase::Executing { action };
     Ok(send(s, req))
+}
+
+fn format_fault(f: &ferroacs_cwmp::message::CwmpFault) -> String {
+    let detail: Vec<String> = f
+        .spv_faults
+        .iter()
+        .map(|s| format!("{} {} {}", s.name, s.code, s.string))
+        .collect();
+    if detail.is_empty() {
+        format!("fault {}: {}", f.code, f.string)
+    } else {
+        format!("fault {}: {} [{}]", f.code, f.string, detail.join("; "))
+    }
+}
+
+fn build_cwmp_command(
+    state: &AppState,
+    cmd_id: i64,
+    command_key: &str,
+    upload_token: Option<&str>,
+    kind: &DeviceCommandKind,
+) -> Result<AcsRequest, String> {
+    let ck = || CommandKey::try_from(command_key).map_err(|e| format!("invalid command_key: {e}"));
+    match kind {
+        DeviceCommandKind::AddObject { object, .. } => {
+            let object = ObjectPath::try_from(object.as_str())
+                .map_err(|e| format!("invalid object: {e}"))?;
+            Ok(AcsRequest::AddObject {
+                object,
+                key: ParameterKey::default(),
+            })
+        }
+        DeviceCommandKind::DeleteObject { object } => {
+            let object = ObjectPath::try_from(object.as_str())
+                .map_err(|e| format!("invalid object: {e}"))?;
+            Ok(AcsRequest::DeleteObject {
+                object,
+                key: ParameterKey::default(),
+            })
+        }
+        DeviceCommandKind::GetAttributes { names } => {
+            let parsed = names
+                .iter()
+                .map(|n| PathRef::parse(n).map_err(|e| format!("invalid path {n}: {e}")))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(AcsRequest::GetParameterAttributes { names: parsed })
+        }
+        DeviceCommandKind::SetAttributes { attrs } => {
+            let parsed = attrs
+                .iter()
+                .map(|a| {
+                    let name = PathRef::parse(&a.name)
+                        .map_err(|e| format!("invalid path {}: {e}", a.name))?;
+                    Ok(SetParamAttribute {
+                        name,
+                        notification_change: a.notification_change,
+                        notification: a.notification,
+                        access_list_change: a.access_list_change,
+                        access_list: a.access_list.clone(),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(AcsRequest::SetParameterAttributes { attrs: parsed })
+        }
+        DeviceCommandKind::Upload {
+            file_type,
+            delay_seconds,
+        } => {
+            let token = upload_token.ok_or_else(|| "missing upload token".to_owned())?;
+            let base = state.config.public_url.trim_end_matches('/');
+            let (username, password) = if state.config.cwmp.file_auth {
+                (
+                    state.config.cwmp.username.clone().unwrap_or_default(),
+                    state.config.cwmp.password.clone().unwrap_or_default(),
+                )
+            } else {
+                (String::new(), String::new())
+            };
+            Ok(AcsRequest::Upload(Upload {
+                command_key: ck()?,
+                file_type: file_type.clone(),
+                url: format!("{base}/uploads/{cmd_id}/{token}"),
+                username,
+                password,
+                delay_seconds: *delay_seconds,
+            }))
+        }
+        DeviceCommandKind::ScheduleInform { delay_seconds } => Ok(AcsRequest::ScheduleInform {
+            delay_seconds: *delay_seconds,
+            command_key: ck()?,
+        }),
+        DeviceCommandKind::ChangeDuState { operations } => {
+            let ops = operations
+                .iter()
+                .map(|op| match op {
+                    DuOpInput::Install {
+                        url,
+                        uuid,
+                        username,
+                        password,
+                        execution_env_ref,
+                    } => DuOperation::Install {
+                        url: url.clone(),
+                        uuid: uuid.clone(),
+                        username: username.clone(),
+                        password: password.clone(),
+                        execution_env_ref: execution_env_ref.clone(),
+                    },
+                    DuOpInput::Update {
+                        uuid,
+                        version,
+                        url,
+                        username,
+                        password,
+                    } => DuOperation::Update {
+                        uuid: uuid.clone(),
+                        version: version.clone(),
+                        url: url.clone(),
+                        username: username.clone(),
+                        password: password.clone(),
+                    },
+                    DuOpInput::Uninstall {
+                        url,
+                        uuid,
+                        version,
+                        execution_env_ref,
+                    } => DuOperation::Uninstall {
+                        url: url.clone(),
+                        uuid: uuid.clone(),
+                        version: version.clone(),
+                        execution_env_ref: execution_env_ref.clone(),
+                    },
+                })
+                .collect();
+            Ok(AcsRequest::ChangeDuState {
+                operations: ops,
+                command_key: ck()?,
+            })
+        }
+        DeviceCommandKind::GetInstances {
+            paths,
+            first_level_only,
+        } => {
+            let path = match paths.first() {
+                Some(p) if !p.is_empty() => Some(
+                    ObjectPath::try_from(p.as_str())
+                        .map_err(|e| format!("invalid object path {p}: {e}"))?,
+                ),
+                _ => None,
+            };
+            Ok(AcsRequest::GetParameterNames {
+                path,
+                next_level: *first_level_only,
+            })
+        }
+        DeviceCommandKind::Operate { .. }
+        | DeviceCommandKind::GetSupportedProtocol
+        | DeviceCommandKind::Subscribe { .. }
+        | DeviceCommandKind::Unsubscribe { .. } => {
+            Err("command requires USP (TR-369), not CWMP".into())
+        }
+    }
+}
+
+async fn next_command(
+    state: &AppState,
+    mut s: Session<AcsTurn, Data>,
+    p: &Prepared,
+) -> anyhow::Result<Next> {
+    loop {
+        let Some((cmd, token)) = commands::claim_next(&state.pool, &s.data.device_id).await? else {
+            return finish(state, s, Some(p)).await;
+        };
+        let ck = cmd
+            .command_key
+            .clone()
+            .unwrap_or_else(|| format!("cmd-{}", cmd.id));
+        match build_cwmp_command(state, cmd.id, &ck, token.as_deref(), &cmd.payload) {
+            Ok(req) => {
+                s.data.phase = Phase::Command {
+                    command_id: cmd.id,
+                    kind: Box::new(cmd.payload),
+                };
+                return Ok(send(s, req));
+            }
+            Err(err) => {
+                commands::fail(&state.pool, cmd.id, &err, None).await?;
+            }
+        }
+    }
+}
+
+async fn on_command_result(
+    state: &AppState,
+    mut s: Session<AcsTurn, Data>,
+    p: &Prepared,
+    command_id: i64,
+    kind: DeviceCommandKind,
+    resp: CpeResponse,
+) -> anyhow::Result<Next> {
+    match (kind, resp) {
+        (_, CpeResponse::Fault(f)) => {
+            commands::fail(&state.pool, command_id, &format_fault(&f), None).await?;
+        }
+        (
+            DeviceCommandKind::AddObject { object, params },
+            CpeResponse::AddObject { instance, status },
+        ) => {
+            let path = format!("{object}{instance}.");
+            if params.is_empty() {
+                commands::complete(
+                    &state.pool,
+                    command_id,
+                    &json!({ "instance": instance, "path": path, "status": status }),
+                )
+                .await?;
+            } else {
+                let mut spv = Vec::with_capacity(params.len());
+                for (k, v) in params {
+                    let full = format!("{path}{k}");
+                    match ParameterPath::try_from(full.as_str()) {
+                        Ok(pp) => spv.push((pp, TypedValue::string(v))),
+                        Err(e) => {
+                            commands::fail(
+                                &state.pool,
+                                command_id,
+                                &format!("created {path} but invalid param {full}: {e}"),
+                                Some(&json!({ "instance": instance, "path": path })),
+                            )
+                            .await?;
+                            return next_command(state, s, p).await;
+                        }
+                    }
+                }
+                s.data.phase = Phase::CommandSetParams {
+                    command_id,
+                    object,
+                    instance,
+                };
+                return Ok(send(
+                    s,
+                    AcsRequest::SetParameterValues {
+                        values: spv,
+                        key: ParameterKey::default(),
+                    },
+                ));
+            }
+        }
+        (DeviceCommandKind::DeleteObject { .. }, CpeResponse::DeleteObject { status }) => {
+            commands::complete(&state.pool, command_id, &json!({ "status": status })).await?;
+        }
+        (DeviceCommandKind::GetAttributes { .. }, CpeResponse::GetParameterAttributes(attrs)) => {
+            commands::complete(&state.pool, command_id, &json!({ "attributes": attrs })).await?;
+        }
+        (DeviceCommandKind::SetAttributes { .. }, CpeResponse::SetParameterAttributes)
+        | (DeviceCommandKind::ScheduleInform { .. }, CpeResponse::ScheduleInform) => {
+            commands::complete(&state.pool, command_id, &json!({ "ok": true })).await?;
+        }
+        (
+            DeviceCommandKind::Upload { .. },
+            CpeResponse::Upload {
+                status,
+                start_time,
+                complete_time,
+            },
+        ) => {
+            if status == 0 {
+                commands::complete(
+                    &state.pool,
+                    command_id,
+                    &json!({
+                        "status": 0,
+                        "start_time": start_time,
+                        "complete_time": complete_time,
+                    }),
+                )
+                .await?;
+            }
+            // status == 1: TransferComplete will finish the command later.
+        }
+        (DeviceCommandKind::ChangeDuState { .. }, CpeResponse::ChangeDuState) => {
+            // DUStateChangeComplete will finish the command later.
+        }
+        (DeviceCommandKind::GetInstances { .. }, CpeResponse::GetParameterNames(params)) => {
+            let instances: Vec<serde_json::Value> = params
+                .into_iter()
+                .filter_map(|pi| match pi.path {
+                    PathRef::Object(o) => Some(json!({ "path": o.as_str(), "unique_keys": {} })),
+                    PathRef::Parameter(_) => None,
+                })
+                .collect();
+            commands::complete(
+                &state.pool,
+                command_id,
+                &json!({ "instances": instances, "errors": [] }),
+            )
+            .await?;
+        }
+        (kind, other) => {
+            commands::fail(
+                &state.pool,
+                command_id,
+                &format!("unexpected response {other:?} for {}", kind.kind_name()),
+                None,
+            )
+            .await?;
+        }
+    }
+    next_command(state, s, p).await
 }

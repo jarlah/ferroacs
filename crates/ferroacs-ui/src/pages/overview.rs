@@ -8,8 +8,8 @@ use crate::components::{
     js_escape, msg, severity_badge, status_badge, thousands, toaster, view_result,
 };
 use crate::server::{
-    Dashboard, DeviceView, delete_override, device_action, get_dashboard, get_device, login,
-    search_devices, set_override, unit_types,
+    Dashboard, DeviceView, delete_override, device_action, enqueue_command, get_dashboard,
+    get_device, login, search_devices, set_override, unit_types,
 };
 
 #[component]
@@ -227,6 +227,9 @@ pub fn DevicePage() -> impl IntoView {
     };
     let new_path = RwSignal::new(String::new());
     let new_value = RwSignal::new(String::new());
+    let cmd_kind = RwSignal::new("get_instances".to_owned());
+    let cmd_target = RwSignal::new("Device.".to_owned());
+    let cmd_args = RwSignal::new(String::new());
     view! {
         <Transition fallback=|| view! { <div class="card"><Loading rows=8/></div> }>
             {move || view_result(data.get(), |v: DeviceView| {
@@ -234,6 +237,8 @@ pub fn DevicePage() -> impl IntoView {
                 let s = d.summary.clone();
                 let did = s.device_id.to_string();
                 let did2 = did.clone();
+                let did_cmd = did.clone();
+                let cmds = v.commands.clone();
                 view! {
                     <div class="crumbs"><a href="/devices">"Devices"</a>" / "<a href=format!("/unit-types/{}", s.unit_type_id)>{v.unit_type.clone()}</a></div>
                     <div class="page-head">
@@ -257,7 +262,7 @@ pub fn DevicePage() -> impl IntoView {
                         </Show>
                     </div>
                     <div class="tabs" role="tablist">
-                        {["overview", "parameters", "overrides", "syslog", "jobs"].into_iter().map(|t| view! {
+                        {["overview", "parameters", "overrides", "commands", "syslog", "jobs"].into_iter().map(|t| view! {
                             <button role="tab" aria-selected=move || (tab.get() == t).to_string() on:click=move |_| tab.set(t)>{t}</button>
                         }).collect_view()}
                     </div>
@@ -345,6 +350,111 @@ pub fn DevicePage() -> impl IntoView {
                                             }}).collect_view()}
                                         </tbody></table></div>
                                     }.into_any() }}
+                                </div>
+                            }.into_any()
+                        }
+                        "commands" => {
+                            let is_usp = s.protocol == ferroacs_model::device::Protocol::Usp;
+                            let send_cmd = move |ev: leptos::ev::SubmitEvent| {
+                                ev.prevent_default();
+                                let k = cmd_kind.get_untracked();
+                                let target = cmd_target.get_untracked();
+                                let extra = cmd_args.get_untracked();
+                                let kv: std::collections::BTreeMap<String, String> = extra
+                                    .lines()
+                                    .filter_map(|l| l.split_once('='))
+                                    .map(|(a, b)| (a.trim().to_owned(), b.trim().to_owned()))
+                                    .collect();
+                                let payload = match k.as_str() {
+                                    "add_object" => serde_json::json!({"kind": "add_object", "object": target, "params": kv}),
+                                    "delete_object" => serde_json::json!({"kind": "delete_object", "object": target}),
+                                    "operate" => serde_json::json!({"kind": "operate", "command": target, "args": kv}),
+                                    "get_supported_protocol" => serde_json::json!({"kind": "get_supported_protocol"}),
+                                    "get_attributes" => serde_json::json!({"kind": "get_attributes", "names": [target]}),
+                                    "set_attributes" => serde_json::json!({"kind": "set_attributes", "attrs": [{
+                                        "name": target,
+                                        "notification_change": true,
+                                        "notification": extra.trim().parse::<u8>().unwrap_or(2),
+                                        "access_list_change": false,
+                                        "access_list": [],
+                                    }]}),
+                                    "upload" => serde_json::json!({"kind": "upload", "file_type": if target.trim().is_empty() { "1 Vendor Configuration File".to_owned() } else { target }, "delay_seconds": 0}),
+                                    "schedule_inform" => serde_json::json!({"kind": "schedule_inform", "delay_seconds": target.trim().parse::<u32>().unwrap_or(60)}),
+                                    "subscribe" => serde_json::json!({"kind": "subscribe", "id": extra.trim(), "notif_type": "ValueChange", "reference_list": target, "persistent": true}),
+                                    "unsubscribe" => serde_json::json!({"kind": "unsubscribe", "id": target}),
+                                    _ => serde_json::json!({"kind": "get_instances", "paths": [target], "first_level_only": false}),
+                                };
+                                let did = did_cmd.clone();
+                                leptos::task::spawn_local(async move {
+                                    match enqueue_command(did, payload.to_string(), true).await {
+                                        Ok(cid) => {
+                                            toast.ok(format!("Command #{cid} queued"));
+                                            data.refetch();
+                                        }
+                                        Err(e) => toast.error(msg(&e)),
+                                    }
+                                });
+                            };
+                            view! {
+                                <div class="stack">
+                                    <Show when=move || v.can_write>
+                                        <form class="card card-body stack" on:submit=send_cmd.clone()>
+                                            <div class="form-grid">
+                                                <div class="field"><label>"Command"</label>
+                                                    <select class="input" on:change=move |e| cmd_kind.set(event_target_value(&e))>
+                                                        <option value="get_instances" selected=move || cmd_kind.get() == "get_instances">"Get instances"</option>
+                                                        <option value="add_object" selected=move || cmd_kind.get() == "add_object">"Add object"</option>
+                                                        <option value="delete_object" selected=move || cmd_kind.get() == "delete_object">"Delete object"</option>
+                                                        {is_usp.then(|| view! {
+                                                            <option value="operate" selected=move || cmd_kind.get() == "operate">"USP Operate"</option>
+                                                            <option value="get_supported_protocol" selected=move || cmd_kind.get() == "get_supported_protocol">"USP Supported protocol"</option>
+                                                            <option value="subscribe" selected=move || cmd_kind.get() == "subscribe">"USP Subscribe (ValueChange)"</option>
+                                                            <option value="unsubscribe" selected=move || cmd_kind.get() == "unsubscribe">"USP Unsubscribe"</option>
+                                                        })}
+                                                        {(!is_usp).then(|| view! {
+                                                            <option value="get_attributes" selected=move || cmd_kind.get() == "get_attributes">"CWMP GetParameterAttributes"</option>
+                                                            <option value="set_attributes" selected=move || cmd_kind.get() == "set_attributes">"CWMP SetParameterAttributes"</option>
+                                                            <option value="upload" selected=move || cmd_kind.get() == "upload">"CWMP Upload"</option>
+                                                            <option value="schedule_inform" selected=move || cmd_kind.get() == "schedule_inform">"CWMP ScheduleInform"</option>
+                                                        })}
+                                                    </select>
+                                                </div>
+                                                <div class="field"><label>"Path / Command / File type"</label>
+                                                    <input class="input mono" placeholder="Device.SelfTestDiagnostics() or Device.NAT.PortMapping." prop:value=move || cmd_target.get() on:input=move |e| cmd_target.set(event_target_value(&e))/>
+                                                </div>
+                                                <div class="field"><label>"Args (`Key=Value` per line, or notification/sub ID)"</label>
+                                                    <input class="input mono" placeholder="Host=1.1.1.1" prop:value=move || cmd_args.get() on:input=move |e| cmd_args.set(event_target_value(&e))/>
+                                                </div>
+                                                <div class="field" style="justify-content:flex-end">
+                                                    <button class="btn primary" type="submit"><Icon name="zap"/>"Run & kick"</button>
+                                                </div>
+                                            </div>
+                                        </form>
+                                    </Show>
+                                    <div class="card">
+                                        <div class="card-head"><h2>"Recent commands"</h2>
+                                            <button class="btn sm" on:click=move |_| data.refetch()>"Refresh"</button>
+                                        </div>
+                                        {if cmds.is_empty() { view! { <Empty title="No commands yet" hint="Run TR-069 or TR-369 commands above or via the CLI."/> }.into_any() } else { view! {
+                                            <div class="table-wrap"><table class="table cards">
+                                                <thead><tr><th>"#"</th><th>"Kind"</th><th>"Status"</th><th>"Created"</th><th>"Result / Error"</th></tr></thead>
+                                                <tbody>{cmds.iter().map(|c| {
+                                                    let detail_text = c.error.clone().unwrap_or_else(|| {
+                                                        c.result.as_ref().map(|r| serde_json::to_string(r).unwrap_or_default()).unwrap_or_default()
+                                                    });
+                                                    view! {
+                                                        <tr>
+                                                            <td data-label="#" class="num">{c.id}</td>
+                                                            <td data-label="Kind">{badge("plain", c.kind.clone())}</td>
+                                                            <td data-label="Status">{status_badge(c.status.as_str())}</td>
+                                                            <td data-label="Created">{fmt_time(c.created_at)}</td>
+                                                            <td data-label="Result" class="mono small wrap">{detail_text}</td>
+                                                        </tr>
+                                                    }
+                                                }).collect_view()}</tbody>
+                                            </table></div>
+                                        }.into_any() }}
+                                    </div>
                                 </div>
                             }.into_any()
                         }

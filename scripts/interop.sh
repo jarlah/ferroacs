@@ -163,4 +163,14 @@ CLI device set-param "$MDEV" Device.LocalAgent.Controller.1.PeriodicNotifInterva
 CLI device kick "$MDEV" > /dev/null
 wait_for 60 "USP/MQTT Set applied by the agent" '[ "$(param "$MDEV" Device.LocalAgent.Controller.1.PeriodicNotifInterval)" = 3600 ]'
 
+# On-demand USP protocol commands against live OB-USP-Agent: GetSupportedProtocol, GetInstances, Operate.
+PROTO_CMD=$(CLI device supported-protocol "$UDEV" --kick | jq -r '.id')
+wait_for 30 "OB-USP-Agent GetSupportedProtocol completed" '[ "$(CLI device command "$PROTO_CMD" | jq -r ".status")" = completed ] && CLI device command "$PROTO_CMD" | jq -e ".result.versions | contains(\"1.\")"'
+
+INST_CMD=$(CLI device get-instances "$UDEV" Device.LocalAgent.Subscription. --kick | jq -r '.id')
+wait_for 30 "OB-USP-Agent GetInstances completed" '[ "$(CLI device command "$INST_CMD" | jq -r ".status")" = completed ] && CLI device command "$INST_CMD" | jq -e ".result.instances | length > 0"'
+
+OP_CMD=$(CLI device operate "$UDEV" "Device.SelfTestDiagnostics()" --kick | jq -r '.id')
+wait_for 30 "OB-USP-Agent Operate Device.SelfTestDiagnostics() completed" '[ "$(CLI device command "$OP_CMD" | jq -r ".status")" = completed ]'
+
 echo "interop: all checks passed"

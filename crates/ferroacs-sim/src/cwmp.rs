@@ -6,13 +6,14 @@
 //! Firmware files whose content starts with `FERROACS-SIM-FW:<version>\n` change the reported
 //! software version.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use ferroacs_cwmp::message::{
-    self, Body, CwmpFault, CwmpVersion, DeviceIdStruct, Envelope, Event, EventCode, FaultStruct,
-    Header, Inform, ParamInfo, ParamValue, SpvFault, TransferComplete,
+    self, Body, CwmpFault, CwmpVersion, DeviceIdStruct, DuOpResult, DuOperation,
+    DuStateChangeComplete, Envelope, Event, EventCode, FaultStruct, Header, Inform, ParamAttribute,
+    ParamInfo, ParamValue, SpvFault, TransferComplete,
 };
 use ferroacs_model::ids::{CommandKey, Oui, ParameterKey, ProductClass, SerialNumber};
 use ferroacs_model::param::{ObjectPath, ParamType, ParameterPath, PathRef};
@@ -36,6 +37,7 @@ struct Pending {
     bootstrap: bool,
     reboot_key: Option<CommandKey>,
     transfer: Option<(CommandKey, u32)>,
+    du_complete: Option<DuStateChangeComplete>,
     new_sw: Option<String>,
 }
 
@@ -96,6 +98,12 @@ pub struct Cpe {
     pub params: BTreeMap<ParameterPath, SimParam>,
     /// FileType of the most recent `Download` RPC received.
     pub last_download_file_type: Option<ferroacs_cwmp::message::FileType>,
+    /// Most recent `ScheduleInform` received `(delay_seconds, command_key)`.
+    pub last_schedule_inform: Option<(u32, CommandKey)>,
+    /// Per-path `(notification, access_list)` for `GetParameterAttributes` / `SetParameterAttributes`.
+    pub attrs: BTreeMap<String, (u8, Vec<String>)>,
+    /// Dynamic object prefixes created via `AddObject`.
+    created_objects: BTreeSet<String>,
     initial: BTreeMap<ParameterPath, SimParam>,
     pending: Pending,
     http: reqwest::Client,
@@ -243,6 +251,9 @@ impl Cpe {
             initial: params.clone(),
             params,
             last_download_file_type: None,
+            last_schedule_inform: None,
+            attrs: BTreeMap::new(),
+            created_objects: BTreeSet::new(),
             cfg,
             pending: Pending {
                 bootstrap: true,
@@ -549,6 +560,17 @@ impl Cpe {
                 other => bail!("expected TransferCompleteResponse, got {other:?}"),
             }
         }
+        if let Some(du) = pending.du_complete {
+            let env = self.envelope(Body::DuStateChangeComplete(du), None);
+            match self
+                .post(&mut cookie, Some(message::write(&env)), &mut stats)
+                .await?
+                .map(|e| e.body)
+            {
+                Some(Body::DuStateChangeCompleteResponse) => {}
+                other => bail!("expected DUStateChangeCompleteResponse, got {other:?}"),
+            }
+        }
         // Empty POST: hand the turn to the ACS, then serve its requests.
         let mut reply = self.post(&mut cookie, None, &mut stats).await?;
         let mut guard = 0;
@@ -597,28 +619,52 @@ impl Cpe {
                 }
                 Body::GetParameterValuesResponse { values }
             }
-            Body::GetParameterNames {
-                path,
-                next_level: _,
-            } => {
+            Body::GetParameterNames { path, next_level } => {
                 let obj = path.unwrap_or_else(|| {
                     ObjectPath::root_of(ferroacs_model::param::DataModelRoot::Device)
                 });
-                let params = self
-                    .params
-                    .iter()
-                    .filter(|(p, _)| p.is_under(&obj))
-                    .map(|(p, e)| ParamInfo {
-                        path: PathRef::Parameter(p.clone()),
-                        writable: e.writable,
-                    })
-                    .collect();
+                let mut objs = BTreeSet::new();
+                let mut params = Vec::new();
+                for (p, e) in &self.params {
+                    if !p.is_under(&obj) {
+                        continue;
+                    }
+                    let rest = p.as_str().strip_prefix(obj.as_str()).unwrap_or("");
+                    if let Some((first, _)) = rest.split_once('.') {
+                        let child = format!("{}{first}.", obj.as_str());
+                        objs.insert(child);
+                        if !next_level {
+                            objs.insert(p.parent().as_str().to_owned());
+                            params.push(ParamInfo {
+                                path: PathRef::Parameter(p.clone()),
+                                writable: e.writable,
+                            });
+                        }
+                    } else {
+                        params.push(ParamInfo {
+                            path: PathRef::Parameter(p.clone()),
+                            writable: e.writable,
+                        });
+                    }
+                }
+                for o in objs {
+                    if let Ok(op) = ObjectPath::try_from(o.as_str()) {
+                        params.push(ParamInfo {
+                            path: PathRef::Object(op),
+                            writable: true,
+                        });
+                    }
+                }
                 Body::GetParameterNamesResponse { params }
             }
             Body::SetParameterValues { values, key } => {
                 let mut faults = Vec::new();
                 for (path, v) in &values {
                     match self.params.get(path) {
+                        None if self
+                            .created_objects
+                            .iter()
+                            .any(|o| path.as_str().starts_with(o)) => {}
                         None => faults.push(SpvFault {
                             name: path.to_string(),
                             code: 9005,
@@ -648,6 +694,16 @@ impl Cpe {
                 for (path, v) in values {
                     if let Some(e) = self.params.get_mut(&path) {
                         v.value().clone_into(&mut e.value);
+                    } else {
+                        self.params.insert(
+                            path,
+                            SimParam {
+                                value: v.value().to_owned(),
+                                ty: v.ty(),
+                                writable: true,
+                                hidden: false,
+                            },
+                        );
                     }
                 }
                 if !self.cfg.ignore_parameter_key {
@@ -656,6 +712,199 @@ impl Cpe {
                 Body::SetParameterValuesResponse {
                     status: self.cfg.spv_status,
                 }
+            }
+            Body::GetParameterAttributes { names } => {
+                let mut attrs = Vec::new();
+                for n in names {
+                    match n {
+                        PathRef::Parameter(p) => {
+                            let (notif, acl) = self
+                                .attrs
+                                .get(p.as_str())
+                                .cloned()
+                                .unwrap_or((0, vec!["Subscriber".into()]));
+                            attrs.push(ParamAttribute {
+                                name: PathRef::Parameter(p),
+                                notification: notif,
+                                access_list: acl,
+                            });
+                        }
+                        PathRef::Object(obj) => {
+                            for p in self.params.keys().filter(|p| p.is_under(&obj)) {
+                                let (notif, acl) = self
+                                    .attrs
+                                    .get(p.as_str())
+                                    .cloned()
+                                    .unwrap_or((0, vec!["Subscriber".into()]));
+                                attrs.push(ParamAttribute {
+                                    name: PathRef::Parameter(p.clone()),
+                                    notification: notif,
+                                    access_list: acl,
+                                });
+                            }
+                        }
+                    }
+                }
+                Body::GetParameterAttributesResponse { attrs }
+            }
+            Body::SetParameterAttributes { attrs } => {
+                for a in attrs {
+                    let targets: Vec<String> = match &a.name {
+                        PathRef::Parameter(p) => vec![p.as_str().to_owned()],
+                        PathRef::Object(obj) => self
+                            .params
+                            .keys()
+                            .filter(|p| p.is_under(obj))
+                            .map(|p| p.as_str().to_owned())
+                            .collect(),
+                    };
+                    for t in targets {
+                        let entry = self
+                            .attrs
+                            .entry(t)
+                            .or_insert_with(|| (0, vec!["Subscriber".into()]));
+                        if a.notification_change {
+                            entry.0 = a.notification;
+                        }
+                        if a.access_list_change {
+                            entry.1.clone_from(&a.access_list);
+                        }
+                    }
+                }
+                Body::SetParameterAttributesResponse
+            }
+            Body::AddObject { object, key } => {
+                let base = object.as_str();
+                let instance = (1u32..10_000)
+                    .find(|i| {
+                        let prefix = format!("{base}{i}.");
+                        !self.created_objects.contains(&prefix)
+                            && !self.params.keys().any(|k| k.as_str().starts_with(&prefix))
+                    })
+                    .unwrap_or(10_000);
+                let prefix = format!("{base}{instance}.");
+                self.created_objects.insert(prefix.clone());
+                if let Ok(en) = ParameterPath::try_from(format!("{prefix}Enable").as_str()) {
+                    self.params.insert(
+                        en,
+                        SimParam {
+                            value: "false".into(),
+                            ty: ParamType::Boolean,
+                            writable: true,
+                            hidden: false,
+                        },
+                    );
+                }
+                if !self.cfg.ignore_parameter_key && !key.as_str().is_empty() {
+                    self.set("Device.ManagementServer.ParameterKey", key.as_str());
+                }
+                Body::AddObjectResponse {
+                    instance,
+                    status: 0,
+                }
+            }
+            Body::DeleteObject { object, key } => {
+                let prefix = object.as_str().to_owned();
+                let before = self.params.len();
+                self.params.retain(|k, _| !k.as_str().starts_with(&prefix));
+                let had_obj = self.created_objects.remove(&prefix);
+                if self.params.len() == before && !had_obj {
+                    return fault(9005, &format!("Invalid object {prefix}"));
+                }
+                if !self.cfg.ignore_parameter_key && !key.as_str().is_empty() {
+                    self.set("Device.ManagementServer.ParameterKey", key.as_str());
+                }
+                Body::DeleteObjectResponse { status: 0 }
+            }
+            Body::Upload(u) => {
+                let payload = format!(
+                    "FERROACS-SIM-UPLOAD\nserial={}\nfile_type={}\n",
+                    self.cfg.serial, u.file_type
+                );
+                let mut req = self
+                    .http
+                    .put(&u.url)
+                    .header(CONTENT_TYPE, "text/plain; charset=utf-8")
+                    .body(payload);
+                if !u.username.is_empty() {
+                    req = req.basic_auth(&u.username, Some(&u.password));
+                }
+                let fault_code = match req.send().await {
+                    Ok(r) if r.status().is_success() => 0,
+                    _ => 9011,
+                };
+                self.pending.transfer = Some((u.command_key, fault_code));
+                Body::UploadResponse {
+                    status: 1,
+                    start_time: "2026-01-01T00:00:00Z".into(),
+                    complete_time: "2026-01-01T00:00:01Z".into(),
+                }
+            }
+            Body::ScheduleInform {
+                delay_seconds,
+                command_key,
+            } => {
+                self.last_schedule_inform = Some((delay_seconds, command_key));
+                Body::ScheduleInformResponse
+            }
+            Body::ChangeDuState {
+                operations,
+                command_key,
+            } => {
+                let results = operations
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, op)| {
+                        let (uuid, version, state) = match op {
+                            DuOperation::Install { uuid, .. } => (
+                                if uuid.is_empty() {
+                                    format!("du-{}", i + 1)
+                                } else {
+                                    uuid
+                                },
+                                "1.0.0".into(),
+                                "Installed".into(),
+                            ),
+                            DuOperation::Update { uuid, version, .. } => (
+                                uuid,
+                                if version.is_empty() {
+                                    "2.0.0".into()
+                                } else {
+                                    version
+                                },
+                                "Installed".into(),
+                            ),
+                            DuOperation::Uninstall { uuid, version, .. } => {
+                                (uuid, version, "Uninstalled".into())
+                            }
+                        };
+                        DuOpResult {
+                            uuid,
+                            deployment_unit_ref: format!(
+                                "Device.SoftwareModules.DeploymentUnit.{}.",
+                                i + 1
+                            ),
+                            version,
+                            current_state: state,
+                            resolved: true,
+                            execution_unit_ref_list: format!(
+                                "Device.SoftwareModules.ExecutionUnit.{}.",
+                                i + 1
+                            ),
+                            start_time: "2026-01-01T00:00:00Z".into(),
+                            complete_time: "2026-01-01T00:00:01Z".into(),
+                            fault: FaultStruct {
+                                code: 0,
+                                string: String::new(),
+                            },
+                        }
+                    })
+                    .collect();
+                self.pending.du_complete = Some(DuStateChangeComplete {
+                    results,
+                    command_key: Some(command_key),
+                });
+                Body::ChangeDuStateResponse
             }
             Body::Download(d) => {
                 self.last_download_file_type = Some(d.file_type.clone());

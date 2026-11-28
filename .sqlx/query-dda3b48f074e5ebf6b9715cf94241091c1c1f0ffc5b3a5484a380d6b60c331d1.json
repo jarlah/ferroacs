@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE device_commands\n           SET status = $3,\n               result = CASE\n                   WHEN $4::jsonb IS NULL THEN result\n                   WHEN result IS NOT NULL AND jsonb_typeof(result) = 'object' AND jsonb_typeof($4::jsonb) = 'object'\n                   THEN result || $4::jsonb\n                   ELSE $4::jsonb\n               END,\n               error = COALESCE($5, error),\n               finished_at = now()\n           WHERE device_id = $1 AND command_key = $2 AND status = 'sent'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dda3b48f074e5ebf6b9715cf94241091c1c1f0ffc5b3a5484a380d6b60c331d1"
+}

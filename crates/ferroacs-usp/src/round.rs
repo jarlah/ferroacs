@@ -26,6 +26,8 @@ pub struct Awaiting {
 pub enum Kind {
     Get,
     GetSupportedDm,
+    GetInstances,
+    GetSupportedProtocol,
     Set,
     Operate,
     Add,
@@ -37,6 +39,8 @@ impl Kind {
         match r {
             Request::Get { .. } => Self::Get,
             Request::GetSupportedDm { .. } => Self::GetSupportedDm,
+            Request::GetInstances { .. } => Self::GetInstances,
+            Request::GetSupportedProtocol { .. } => Self::GetSupportedProtocol,
             Request::Set { .. } => Self::Set,
             Request::Operate { .. } => Self::Operate,
             Request::Add { .. } => Self::Add,
@@ -49,6 +53,11 @@ impl Kind {
             (self, r),
             (Self::Get, Resp::Get { .. })
                 | (Self::GetSupportedDm, Resp::GetSupportedDm { .. })
+                | (Self::GetInstances, Resp::GetInstances { .. })
+                | (
+                    Self::GetSupportedProtocol,
+                    Resp::GetSupportedProtocol { .. }
+                )
                 | (Self::Set, Resp::Set { .. })
                 | (Self::Operate, Resp::Operate { .. })
                 | (Self::Add, Resp::Add { .. })

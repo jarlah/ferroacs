@@ -7,7 +7,9 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use ferroacs_model::api::{SessionLogEntry, UnitTypeExport};
+use ferroacs_model::api::{
+    DeviceCommand, DeviceCommandKind, NewDeviceCommand, SessionLogEntry, UnitTypeExport,
+};
 use ferroacs_model::device::{FileKind, PendingAction, ProvisioningMode, Quirks};
 use ferroacs_model::group::GroupFilter;
 use ferroacs_model::ids::{
@@ -674,6 +676,60 @@ async fn device_session_log(
     ))
 }
 
+async fn device_commands_list(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<String>,
+    Query(q): Query<LimitQuery>,
+) -> ApiResult<Vec<DeviceCommand>> {
+    let d = device_of(&st, &auth, &id, false).await?;
+    Ok(Json(
+        ferroacs_storage::commands::list_for_device(
+            &st.pool,
+            &d.summary.device_id,
+            q.limit.unwrap_or(50),
+        )
+        .await?,
+    ))
+}
+
+async fn device_commands_create(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<String>,
+    Json(req): Json<NewDeviceCommand>,
+) -> ApiResult<Value> {
+    let d = device_of(&st, &auth, &id, true).await?;
+    let token = matches!(req.command, DeviceCommandKind::Upload { .. })
+        .then(|| uuid::Uuid::new_v4().simple().to_string());
+    let cmd = ferroacs_storage::commands::create(
+        &st.pool,
+        &d.summary.device_id,
+        &req.command,
+        token.as_deref(),
+        Some(auth.user.username.as_str()),
+    )
+    .await?;
+    let kick_result = if req.kick {
+        crate::cr::kick(&st, &d.summary.device_id).await.ok()
+    } else {
+        None
+    };
+    Ok(Json(json!({
+        "id": cmd.id,
+        "command": cmd,
+        "kick": kick_result,
+    })))
+}
+
+async fn command_get(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<DeviceCommand> {
+    let cmd = ferroacs_storage::commands::get(&st.pool, id)
+        .await?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "command not found".into()))?;
+    device_of(&st, &auth, cmd.device_id.as_str(), false).await?;
+    Ok(Json(cmd))
+}
+
 async fn device_syslog(
     State(st): S,
     auth: Auth,
@@ -1316,6 +1372,11 @@ pub fn routes() -> Router<AppState> {
         .route("/devices/{id}/action", post(device_action))
         .route("/devices/{id}/syslog", get(device_syslog))
         .route("/devices/{id}/session-log", get(device_session_log))
+        .route(
+            "/devices/{id}/commands",
+            get(device_commands_list).post(device_commands_create),
+        )
+        .route("/commands/{id}", get(command_get))
         .route(
             "/jobs/{id}",
             get(job_get).put(job_update).delete(job_delete),

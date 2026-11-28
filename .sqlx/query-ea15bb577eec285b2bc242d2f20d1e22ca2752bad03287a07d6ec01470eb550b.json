@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE device_commands\n           SET status = 'completed',\n               result = CASE\n                   WHEN result IS NOT NULL AND jsonb_typeof(result) = 'object' AND jsonb_typeof($2::jsonb) = 'object'\n                   THEN result || $2::jsonb\n                   ELSE $2::jsonb\n               END,\n               finished_at = now()\n           WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ea15bb577eec285b2bc242d2f20d1e22ca2752bad03287a07d6ec01470eb550b"
+}

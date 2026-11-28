@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE device_commands\n           SET result = CASE\n                   WHEN result IS NOT NULL AND jsonb_typeof(result) = 'object'\n                   THEN result || $3::jsonb\n                   ELSE $3::jsonb\n               END\n           WHERE id = $1 AND upload_token = $2 AND kind = 'upload' AND status IN ('pending', 'sent', 'completed')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e6e925b0adedabb4650b0b1aacdf6353744dcc307d2a32679ac5b201c6b6d34b"
+}

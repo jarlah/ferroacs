@@ -118,6 +118,15 @@ pub enum Resp {
     GetSupportedDm {
         params: Vec<(String, bool)>,
     },
+    /// Discovered object instances `(instantiated_path, unique_keys)` plus per-path errors.
+    GetInstances {
+        instances: Vec<(String, BTreeMap<String, String>)>,
+        errors: Vec<(String, u32, String)>,
+    },
+    /// Comma-separated list of USP versions supported by the agent (TR-369 §7.1.5).
+    GetSupportedProtocol {
+        versions: String,
+    },
     /// Per-object failures (empty = all set).
     Set {
         failures: Vec<(String, u32, String)>,
@@ -313,6 +322,24 @@ fn response(r: Option<RespType>) -> Resp {
             params.sort();
             Resp::GetSupportedDm { params }
         }
+        Some(RespType::GetInstancesResp(r)) => {
+            let mut instances = Vec::new();
+            let mut errors = Vec::new();
+            for req in r.req_path_results {
+                if req.err_code != 0 {
+                    errors.push((req.requested_path, req.err_code, req.err_msg));
+                    continue;
+                }
+                for inst in req.curr_insts {
+                    instances.push((inst.instantiated_obj_path, sorted(inst.unique_keys)));
+                }
+            }
+            instances.sort_by(|a, b| a.0.cmp(&b.0));
+            Resp::GetInstances { instances, errors }
+        }
+        Some(RespType::GetSupportedProtocolResp(r)) => Resp::GetSupportedProtocol {
+            versions: r.agent_supported_protocol_versions,
+        },
         Some(RespType::SetResp(s)) => {
             use pb::set_resp::updated_object_result::operation_status::OperStatus;
             let mut failures = Vec::new();
@@ -401,6 +428,13 @@ pub enum Request {
     GetSupportedDm {
         paths: Vec<String>,
     },
+    GetInstances {
+        paths: Vec<String>,
+        first_level_only: bool,
+    },
+    GetSupportedProtocol {
+        versions: String,
+    },
     Set {
         values: Vec<(ParameterPath, TypedValue)>,
     },
@@ -481,6 +515,24 @@ pub fn encode_request(msg_id: &str, r: &Request) -> Vec<u8> {
                 return_events: true,
                 return_params: true,
                 return_unique_key_sets: false,
+            }),
+        ),
+        Request::GetInstances {
+            paths,
+            first_level_only,
+        } => req(
+            msg_id,
+            MsgType::GetInstances,
+            ReqType::GetInstances(pb::GetInstances {
+                obj_paths: paths.clone(),
+                first_level_only: *first_level_only,
+            }),
+        ),
+        Request::GetSupportedProtocol { versions } => req(
+            msg_id,
+            MsgType::GetSupportedProto,
+            ReqType::GetSupportedProtocol(pb::GetSupportedProtocol {
+                controller_supported_protocol_versions: versions.clone(),
             }),
         ),
         Request::Set { values } => req(
@@ -652,5 +704,72 @@ mod tests {
         assert_eq!(objs.len(), 2);
         assert_eq!(objs[1].obj_path, "Device.WiFi.SSID.1.");
         assert_eq!(objs[1].param_settings.len(), 2);
+    }
+
+    #[test]
+    fn get_instances_and_supported_protocol_roundtrip() {
+        let req_bytes = encode_request(
+            "m-inst",
+            &Request::GetInstances {
+                paths: vec!["Device.WiFi.SSID.".into()],
+                first_level_only: true,
+            },
+        );
+        let decoded = pb::Msg::decode(req_bytes.as_slice()).unwrap();
+        assert_eq!(decoded.header.unwrap().msg_id, "m-inst");
+
+        let mut keys = BTreeMap::new();
+        keys.insert("Alias".into(), "cpe-1".into());
+        let resp_bytes = encode_response(
+            "m-inst",
+            MsgType::GetInstancesResp,
+            RespType::GetInstancesResp(pb::GetInstancesResp {
+                req_path_results: vec![pb::get_instances_resp::RequestedPathResult {
+                    requested_path: "Device.WiFi.SSID.".into(),
+                    err_code: 0,
+                    err_msg: String::new(),
+                    curr_insts: vec![pb::get_instances_resp::CurrInstance {
+                        instantiated_obj_path: "Device.WiFi.SSID.1.".into(),
+                        unique_keys: keys.clone(),
+                    }],
+                }],
+            }),
+        );
+        assert_eq!(
+            decode(&resp_bytes).unwrap(),
+            Inbound::Response {
+                msg_id: "m-inst".into(),
+                resp: Resp::GetInstances {
+                    instances: vec![("Device.WiFi.SSID.1.".into(), keys)],
+                    errors: vec![],
+                },
+            }
+        );
+
+        let proto_req = encode_request(
+            "m-proto",
+            &Request::GetSupportedProtocol {
+                versions: "1.0,1.1,1.2,1.3,1.4,1.5".into(),
+            },
+        );
+        let decoded = pb::Msg::decode(proto_req.as_slice()).unwrap();
+        assert_eq!(decoded.header.unwrap().msg_id, "m-proto");
+
+        let proto_resp = encode_response(
+            "m-proto",
+            MsgType::GetSupportedProtoResp,
+            RespType::GetSupportedProtocolResp(pb::GetSupportedProtocolResp {
+                agent_supported_protocol_versions: "1.0,1.1,1.2,1.3".into(),
+            }),
+        );
+        assert_eq!(
+            decode(&proto_resp).unwrap(),
+            Inbound::Response {
+                msg_id: "m-proto".into(),
+                resp: Resp::GetSupportedProtocol {
+                    versions: "1.0,1.1,1.2,1.3".into(),
+                },
+            }
+        );
     }
 }

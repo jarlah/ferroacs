@@ -242,15 +242,16 @@ pipelines replace shell variables.
 | X-04 | Cache module, Hazelcast | ❌ Architecture rule: no distributed in-process caches |
 | X-05 | `freeacs-tr069`/`-next`/`-data-api` rewrites | Reference only |
 
-## 15. USP-only features (no FreeACS counterpart; required by "USP from day one")
+## 15. USP-only & extended TR-069 / TR-369 protocol features
 
 | ID | Feature | Status |
 |----|---------|--------|
-| USP-01 | USP Record/Msg encode/decode (prost) incl. NoSessionContext records | ✅ (usp golden (protoc-encoded fixtures); record::rejects_records_for_others, version_negotiation) |
+| USP-01 | USP Record/Msg encode/decode (prost) incl. `NoSessionContext` and E2E `SessionContext` with `PayloadSarState` segmentation/reassembly (`usp_sessions` table) | ✅ (usp golden; record::rejects_records_for_others, session_context_roundtrip; e2e_commands usp_session_context_and_sar_reassembly_e2e) |
 | USP-02 | WebSocket MTP (agent connects to controller, `v1.usp` subprotocol) | ✅ (e2e_usp usp_over_websocket) |
 | USP-03 | MQTT MTP (external broker, mosquitto default; TLS + mTLS via rustls 0.23) | ✅ (e2e_usp usp_over_mqtt, usp_over_mqtt_tls; interop OB-USP-Agent over MQTT 5) |
 | USP-04 | Outstanding requests in `usp_requests` table keyed by msg_id (any node can complete) | ✅ (round::matches_by_id_and_kind; e2e_usp) |
-| USP-05 | Get / Set / Operate / Notify / GetSupportedDM / Add / Delete | ✅ (usp golden (all request/response kinds); e2e_usp) |
+| USP-05 | Get / Set / Operate (sync & async `OperationComplete`) / Notify (`ValueChange` live merge, `Subscribe`/`Unsubscribe`) / GetSupportedDM / GetInstances / GetSupportedProtocol / Add / Delete | ✅ (usp golden; e2e_usp; e2e_commands usp_all_commands_and_value_change_e2e; interop OB-USP-Agent) |
+| CMD-01 | Extended TR-069 (CWMP) on-demand RPCs: `AddObject` (+ initial SPV), `DeleteObject`, `GetParameterAttributes`, `SetParameterAttributes`, `Upload` (+ `/uploads/{id}/{token}` sink), `ScheduleInform`, `ChangeDUState` + `DUStateChangeComplete`; REST `/devices/{id}/commands`, CLI `device <cmd>`, UI Commands tab | ✅ (cwmp::message::extended_rpcs_roundtrip; e2e_commands cwmp_all_commands_e2e) |
 
 ## 16. Standards-driven deviations from FreeACS
 

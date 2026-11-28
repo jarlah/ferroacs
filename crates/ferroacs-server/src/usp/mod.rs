@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use ferroacs_model::ids::{DeviceId, EndpointId};
 use ferroacs_usp::mtp::{Mtp, MtpError, ReplyTo};
-use ferroacs_usp::record::{self, Inbound};
+use ferroacs_usp::record::{self, Inbound, SarState, SessionContextMeta};
 use ferroacs_usp::{message, pb, record::negotiate};
 use prost::Message as _;
 use tokio::sync::mpsc;
@@ -91,7 +91,26 @@ async fn log_usp(state: &AppState, device: &DeviceId, incoming: bool, summary: S
     }
 }
 
-/// Sends a Msg to an agent over whatever MTP it last used.
+async fn send_record(state: &AppState, device: &DeviceId, rec: Vec<u8>) -> Result<(), MtpError> {
+    let reply: Option<ReplyTo> = ferroacs_storage::usp::reply_to(&state.pool, device)
+        .await
+        .map_err(|e| MtpError::Transport(e.to_string()))?;
+    match reply {
+        Some(ReplyTo::WebSocket { node_id }) => {
+            WsMtp(state).send(&(node_id, device.clone()), rec).await
+        }
+        Some(ReplyTo::Mqtt { topic }) => match state.usp.mqtt.get() {
+            Some(m) => m.send(&topic, rec).await,
+            None => Err(MtpError::Transport(
+                "MQTT not configured on this node".into(),
+            )),
+        },
+        None => Err(MtpError::NotConnected),
+    }
+}
+
+/// Sends a Msg to an agent over whatever MTP it last used, wrapping in E2E `SessionContext`
+/// when an active E2E session exists for the device.
 pub async fn send_msg(
     state: &AppState,
     device: &DeviceId,
@@ -114,28 +133,84 @@ pub async fn send_msg(
             tracing::warn!(%device, error = %e, "USP session_log insert failed");
         }
     }
-    let rec = record::encode_msg(&state.usp.endpoint, &to, version, payload);
-    let reply: Option<ReplyTo> = ferroacs_storage::usp::reply_to(&state.pool, device)
+    let rec = match ferroacs_storage::usp::next_session_seq(&state.pool, device)
         .await
-        .map_err(|e| MtpError::Transport(e.to_string()))?;
-    match reply {
-        Some(ReplyTo::WebSocket { node_id }) => {
-            WsMtp(state).send(&(node_id, device.clone()), rec).await
-        }
-        Some(ReplyTo::Mqtt { topic }) => match state.usp.mqtt.get() {
-            Some(m) => m.send(&topic, rec).await,
-            None => Err(MtpError::Transport(
-                "MQTT not configured on this node".into(),
-            )),
-        },
-        None => Err(MtpError::NotConnected),
-    }
+        .map_err(|e| MtpError::Transport(e.to_string()))?
+    {
+        Some((session_id, sequence_id, expected_id)) => record::encode_session_msg(
+            &state.usp.endpoint,
+            &to,
+            version,
+            SessionContextMeta {
+                session_id,
+                sequence_id,
+                expected_id,
+                retransmit_id: 0,
+                payload_sar_state: SarState::None,
+                payloadrec_sar_state: SarState::None,
+            },
+            vec![payload],
+        ),
+        None => record::encode_msg(&state.usp.endpoint, &to, version, payload),
+    };
+    send_record(state, device, rec).await
 }
 
 /// How a record arrived.
 pub enum Via<'a> {
     WebSocket(&'a mpsc::UnboundedSender<Vec<u8>>),
     Mqtt { response_topic: Option<String> },
+}
+
+async fn handle_payload(
+    state: &AppState,
+    device: &DeviceId,
+    version: &str,
+    payload: Vec<u8>,
+    reply: Option<ReplyTo>,
+) -> anyhow::Result<()> {
+    if ferroacs_storage::devices::is_debug(&state.pool, device)
+        .await
+        .unwrap_or(false)
+    {
+        let summary = match pb::Msg::decode(payload.as_slice()) {
+            Ok(msg) => format!("USP v{version} {msg:?}"),
+            Err(_) => format!("USP v{version} ({} bytes)", payload.len()),
+        };
+        if let Err(e) =
+            ferroacs_storage::events::session_log(&state.pool, device, true, &summary).await
+        {
+            tracing::warn!(%device, error = %e, "USP session_log insert failed");
+        }
+    }
+    match message::decode(&payload) {
+        Ok(message::Inbound::Notify {
+            msg_id,
+            subscription_id,
+            send_resp,
+            notification,
+        }) => {
+            if send_resp {
+                let resp = message::encode_notify_resp(&msg_id, &subscription_id);
+                if let Err(e) = send_msg(state, device, version, resp).await {
+                    tracing::warn!(%device, error = %e, "NotifyResp not sent");
+                }
+            }
+            flow::start(
+                state,
+                device,
+                version,
+                flow::Trigger::Notify(notification),
+                reply,
+            )
+            .await?;
+        }
+        Ok(m @ (message::Inbound::Response { .. } | message::Inbound::Error { .. })) => {
+            Box::pin(flow::resume(state, device, m)).await?;
+        }
+        Err(e) => tracing::warn!(%device, error = %e, "undecodable USP msg"),
+    }
+    Ok(())
 }
 
 /// Entry point for every received record.
@@ -152,9 +227,9 @@ pub async fn handle_record(
         }
     };
     let (from, version) = match &inbound {
-        Inbound::Msg { from, version, .. } | Inbound::Connect { from, version, .. } => {
-            (from.clone(), negotiate(version))
-        }
+        Inbound::Msg { from, version, .. }
+        | Inbound::SessionContext { from, version, .. }
+        | Inbound::Connect { from, version, .. } => (from.clone(), negotiate(version)),
         Inbound::Disconnect { from, .. } => (from.clone(), String::new()),
     };
     let device = DeviceId::try_from(from.as_str())?;
@@ -188,55 +263,112 @@ pub async fn handle_record(
     }
     match inbound {
         Inbound::Connect { .. } => {
+            ferroacs_storage::usp::clear_session(&state.pool, &device).await?;
             log_usp(state, &device, true, format!("USP v{version} Connect")).await;
             flow::start(state, &device, &version, flow::Trigger::Connect, reply).await?;
         }
         Inbound::Disconnect { reason, .. } => {
+            ferroacs_storage::usp::clear_session(&state.pool, &device).await?;
             log_usp(state, &device, true, format!("USP Disconnect ({reason})")).await;
             tracing::info!(device = %device, reason, "USP agent disconnected");
         }
         Inbound::Msg { payload, .. } => {
-            if ferroacs_storage::devices::is_debug(&state.pool, &device)
-                .await
-                .unwrap_or(false)
-            {
-                let summary = match pb::Msg::decode(payload.as_slice()) {
-                    Ok(msg) => format!("USP v{version} {msg:?}"),
-                    Err(_) => format!("USP v{version} ({} bytes)", payload.len()),
-                };
-                if let Err(e) =
-                    ferroacs_storage::events::session_log(&state.pool, &device, true, &summary)
-                        .await
-                {
-                    tracing::warn!(%device, error = %e, "USP session_log insert failed");
-                }
-            }
-            match message::decode(&payload) {
-                Ok(message::Inbound::Notify {
-                    msg_id,
-                    subscription_id,
-                    send_resp,
-                    notification,
-                }) => {
-                    if send_resp {
-                        let resp = message::encode_notify_resp(&msg_id, &subscription_id);
-                        if let Err(e) = send_msg(state, &device, &version, resp).await {
-                            tracing::warn!(device = %device, error = %e, "NotifyResp not sent");
-                        }
-                    }
-                    flow::start(
-                        state,
+            ferroacs_storage::usp::clear_session(&state.pool, &device).await?;
+            handle_payload(state, &device, &version, payload, reply).await?;
+        }
+        Inbound::SessionContext { ctx, payloads, .. } => {
+            let existing = ferroacs_storage::usp::load_session(&state.pool, &device).await?;
+            let mut sar_buf = match existing {
+                Some(s) if s.session_id == ctx.session_id => s.sar_buf,
+                _ => Vec::new(),
+            };
+            let expected_seq = ctx.sequence_id.saturating_add(1);
+            match ctx.payload_sar_state {
+                SarState::None => {
+                    ferroacs_storage::usp::upsert_session(
+                        &state.pool,
                         &device,
-                        &version,
-                        flow::Trigger::Notify(notification),
-                        reply,
+                        ctx.session_id,
+                        expected_seq,
+                        &[],
                     )
                     .await?;
+                    for payload in payloads {
+                        if !payload.is_empty() {
+                            handle_payload(state, &device, &version, payload, reply.clone())
+                                .await?;
+                        }
+                    }
                 }
-                Ok(m @ (message::Inbound::Response { .. } | message::Inbound::Error { .. })) => {
-                    Box::pin(flow::resume(state, &device, m)).await?;
+                SarState::Begin => {
+                    sar_buf.clear();
+                    for chunk in payloads {
+                        sar_buf.extend_from_slice(&chunk);
+                    }
+                    ferroacs_storage::usp::upsert_session(
+                        &state.pool,
+                        &device,
+                        ctx.session_id,
+                        expected_seq,
+                        &sar_buf,
+                    )
+                    .await?;
+                    if let Some((sid, seq, exp)) =
+                        ferroacs_storage::usp::next_session_seq(&state.pool, &device).await?
+                    {
+                        let ack = record::encode_session_ack(
+                            &state.usp.endpoint,
+                            &from,
+                            &version,
+                            sid,
+                            seq,
+                            exp,
+                        );
+                        let _ = send_record(state, &device, ack).await;
+                    }
                 }
-                Err(e) => tracing::warn!(device = %device, error = %e, "undecodable USP msg"),
+                SarState::Inprocess => {
+                    for chunk in payloads {
+                        sar_buf.extend_from_slice(&chunk);
+                    }
+                    ferroacs_storage::usp::upsert_session(
+                        &state.pool,
+                        &device,
+                        ctx.session_id,
+                        expected_seq,
+                        &sar_buf,
+                    )
+                    .await?;
+                    if let Some((sid, seq, exp)) =
+                        ferroacs_storage::usp::next_session_seq(&state.pool, &device).await?
+                    {
+                        let ack = record::encode_session_ack(
+                            &state.usp.endpoint,
+                            &from,
+                            &version,
+                            sid,
+                            seq,
+                            exp,
+                        );
+                        let _ = send_record(state, &device, ack).await;
+                    }
+                }
+                SarState::Complete => {
+                    for chunk in payloads {
+                        sar_buf.extend_from_slice(&chunk);
+                    }
+                    ferroacs_storage::usp::upsert_session(
+                        &state.pool,
+                        &device,
+                        ctx.session_id,
+                        expected_seq,
+                        &[],
+                    )
+                    .await?;
+                    if !sar_buf.is_empty() {
+                        handle_payload(state, &device, &version, sar_buf, reply).await?;
+                    }
+                }
             }
         }
     }

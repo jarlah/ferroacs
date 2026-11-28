@@ -20,8 +20,9 @@ use ferroacs_model::param::{ObjectPath, ParameterPath, PathRef, TypedValue};
 use serde::{Deserialize, Serialize};
 
 use crate::message::{
-    ACS_METHODS, AutonomousTransferComplete, Body, CwmpFault, CwmpVersion, Download, Envelope,
-    Header, Inform, ParamInfo, ParamValue, TransferComplete,
+    ACS_METHODS, AutonomousTransferComplete, Body, CwmpFault, CwmpVersion, Download, DuOperation,
+    DuStateChangeComplete, Envelope, Header, Inform, ParamAttribute, ParamInfo, ParamValue,
+    SetParamAttribute, TransferComplete, Upload,
 };
 
 /// After InformResponse: the CPE may send requests or an empty POST.
@@ -42,9 +43,14 @@ pub enum RpcKind {
     GetParameterValues,
     GetParameterNames,
     SetParameterValues,
+    GetParameterAttributes,
+    SetParameterAttributes,
     Download,
+    Upload,
     Reboot,
     FactoryReset,
+    ScheduleInform,
+    ChangeDuState,
     AddObject,
     DeleteObject,
     GetRpcMethods,
@@ -64,11 +70,26 @@ pub enum AcsRequest {
         values: Vec<(ParameterPath, TypedValue)>,
         key: ParameterKey,
     },
+    GetParameterAttributes {
+        names: Vec<PathRef>,
+    },
+    SetParameterAttributes {
+        attrs: Vec<SetParamAttribute>,
+    },
     Download(Download),
+    Upload(Upload),
     Reboot {
         command_key: CommandKey,
     },
     FactoryReset,
+    ScheduleInform {
+        delay_seconds: u32,
+        command_key: CommandKey,
+    },
+    ChangeDuState {
+        operations: Vec<DuOperation>,
+        command_key: CommandKey,
+    },
     AddObject {
         object: ObjectPath,
         key: ParameterKey,
@@ -86,9 +107,14 @@ impl AcsRequest {
             Self::GetParameterValues { .. } => RpcKind::GetParameterValues,
             Self::GetParameterNames { .. } => RpcKind::GetParameterNames,
             Self::SetParameterValues { .. } => RpcKind::SetParameterValues,
+            Self::GetParameterAttributes { .. } => RpcKind::GetParameterAttributes,
+            Self::SetParameterAttributes { .. } => RpcKind::SetParameterAttributes,
             Self::Download(_) => RpcKind::Download,
+            Self::Upload(_) => RpcKind::Upload,
             Self::Reboot { .. } => RpcKind::Reboot,
             Self::FactoryReset => RpcKind::FactoryReset,
+            Self::ScheduleInform { .. } => RpcKind::ScheduleInform,
+            Self::ChangeDuState { .. } => RpcKind::ChangeDuState,
             Self::AddObject { .. } => RpcKind::AddObject,
             Self::DeleteObject { .. } => RpcKind::DeleteObject,
             Self::GetRpcMethods => RpcKind::GetRpcMethods,
@@ -102,9 +128,26 @@ impl AcsRequest {
                 Body::GetParameterNames { path, next_level }
             }
             Self::SetParameterValues { values, key } => Body::SetParameterValues { values, key },
+            Self::GetParameterAttributes { names } => Body::GetParameterAttributes { names },
+            Self::SetParameterAttributes { attrs } => Body::SetParameterAttributes { attrs },
             Self::Download(d) => Body::Download(d),
+            Self::Upload(u) => Body::Upload(u),
             Self::Reboot { command_key } => Body::Reboot { command_key },
             Self::FactoryReset => Body::FactoryReset,
+            Self::ScheduleInform {
+                delay_seconds,
+                command_key,
+            } => Body::ScheduleInform {
+                delay_seconds,
+                command_key,
+            },
+            Self::ChangeDuState {
+                operations,
+                command_key,
+            } => Body::ChangeDuState {
+                operations,
+                command_key,
+            },
             Self::AddObject { object, key } => Body::AddObject { object, key },
             Self::DeleteObject { object, key } => Body::DeleteObject { object, key },
             Self::GetRpcMethods => Body::GetRpcMethods,
@@ -117,6 +160,7 @@ impl AcsRequest {
 pub enum CpeRequest {
     TransferComplete(TransferComplete),
     AutonomousTransferComplete(AutonomousTransferComplete),
+    DuStateChangeComplete(DuStateChangeComplete),
     GetRpcMethods,
 }
 
@@ -128,11 +172,20 @@ pub enum CpeResponse {
     SetParameterValues {
         status: u32,
     },
+    GetParameterAttributes(Vec<ParamAttribute>),
+    SetParameterAttributes,
     Download {
         status: u32,
     },
+    Upload {
+        status: u32,
+        start_time: String,
+        complete_time: String,
+    },
     Reboot,
     FactoryReset,
+    ScheduleInform,
+    ChangeDuState,
     AddObject {
         instance: u32,
         status: u32,
@@ -162,13 +215,19 @@ impl Incoming {
             Body::AutonomousTransferComplete(t) => {
                 Self::Request(CpeRequest::AutonomousTransferComplete(t))
             }
+            Body::DuStateChangeComplete(d) => Self::Request(CpeRequest::DuStateChangeComplete(d)),
             Body::GetRpcMethods => Self::Request(CpeRequest::GetRpcMethods),
             b @ (Body::GetParameterValuesResponse { .. }
             | Body::GetParameterNamesResponse { .. }
             | Body::SetParameterValuesResponse { .. }
+            | Body::GetParameterAttributesResponse { .. }
+            | Body::SetParameterAttributesResponse
             | Body::DownloadResponse { .. }
+            | Body::UploadResponse { .. }
             | Body::RebootResponse
             | Body::FactoryResetResponse
+            | Body::ScheduleInformResponse
+            | Body::ChangeDuStateResponse
             | Body::AddObjectResponse { .. }
             | Body::DeleteObjectResponse { .. }
             | Body::GetRpcMethodsResponse { .. }
@@ -176,12 +235,18 @@ impl Incoming {
             b @ (Body::InformResponse { .. }
             | Body::TransferCompleteResponse
             | Body::AutonomousTransferCompleteResponse
+            | Body::DuStateChangeCompleteResponse
             | Body::GetParameterValues { .. }
             | Body::GetParameterNames { .. }
             | Body::SetParameterValues { .. }
+            | Body::GetParameterAttributes { .. }
+            | Body::SetParameterAttributes { .. }
             | Body::Download(_)
+            | Body::Upload(_)
             | Body::Reboot { .. }
             | Body::FactoryReset
+            | Body::ScheduleInform { .. }
+            | Body::ChangeDuState { .. }
             | Body::AddObject { .. }
             | Body::DeleteObject { .. }) => {
                 return Err(ProtocolError::UnexpectedMessage(b.method_name()));
@@ -270,6 +335,7 @@ impl<D> Session<CpeTurn, D> {
         let body = match req {
             CpeRequest::TransferComplete(_) => Body::TransferCompleteResponse,
             CpeRequest::AutonomousTransferComplete(_) => Body::AutonomousTransferCompleteResponse,
+            CpeRequest::DuStateChangeComplete(_) => Body::DuStateChangeCompleteResponse,
             CpeRequest::GetRpcMethods => Body::GetRpcMethodsResponse {
                 methods: ACS_METHODS.iter().map(|m| (*m).to_owned()).collect(),
             },
@@ -328,11 +394,31 @@ impl<D> Session<Awaiting, D> {
             (RpcKind::SetParameterValues, Body::SetParameterValuesResponse { status }) => {
                 CpeResponse::SetParameterValues { status }
             }
+            (RpcKind::GetParameterAttributes, Body::GetParameterAttributesResponse { attrs }) => {
+                CpeResponse::GetParameterAttributes(attrs)
+            }
+            (RpcKind::SetParameterAttributes, Body::SetParameterAttributesResponse) => {
+                CpeResponse::SetParameterAttributes
+            }
             (RpcKind::Download, Body::DownloadResponse { status, .. }) => {
                 CpeResponse::Download { status }
             }
+            (
+                RpcKind::Upload,
+                Body::UploadResponse {
+                    status,
+                    start_time,
+                    complete_time,
+                },
+            ) => CpeResponse::Upload {
+                status,
+                start_time,
+                complete_time,
+            },
             (RpcKind::Reboot, Body::RebootResponse) => CpeResponse::Reboot,
             (RpcKind::FactoryReset, Body::FactoryResetResponse) => CpeResponse::FactoryReset,
+            (RpcKind::ScheduleInform, Body::ScheduleInformResponse) => CpeResponse::ScheduleInform,
+            (RpcKind::ChangeDuState, Body::ChangeDuStateResponse) => CpeResponse::ChangeDuState,
             (RpcKind::AddObject, Body::AddObjectResponse { instance, status }) => {
                 CpeResponse::AddObject { instance, status }
             }

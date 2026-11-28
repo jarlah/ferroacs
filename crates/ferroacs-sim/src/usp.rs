@@ -4,13 +4,14 @@
 //! (atomic), Add (subscriptions), Operate (Reboot, FactoryReset, FirmwareImage Download),
 //! notifications only for subscribed events, Boot! with ParameterMap after every (re)connect.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ferroacs_model::ids::EndpointId;
+use ferroacs_usp::message;
 use ferroacs_usp::pb::{self, header::MsgType, request::ReqType, response::RespType};
-use ferroacs_usp::{message, record};
+use ferroacs_usp::record::{self, SarState, SessionContextMeta};
 use futures_util::{SinkExt, StreamExt};
 use prost::Message as _;
 use rumqttc::v5::mqttbytes::QoS;
@@ -73,14 +74,29 @@ struct State {
     /// Boot to announce after the next (re)connect: (cause, command key).
     pending_boot: Option<(String, String)>,
     reconnect: bool,
+    /// Optional E2E SessionContext mode `(session_id, next_seq, expected_seq, sar_chunk_size)`.
+    session_ctx: Option<(u64, u64, u64, usize)>,
+    /// Number of inbound SessionContext records received from controller.
+    session_records_received: u32,
 }
 
 impl State {
     fn subscribed(&self, notif_type: &str, reference: &str) -> Option<String> {
-        let mut i = 1;
-        loop {
-            let base = format!("Device.LocalAgent.Subscription.{i}.");
-            let id = self.params.get(&format!("{base}ID"))?;
+        let mut bases: BTreeSet<&str> = BTreeSet::new();
+        for k in self.params.keys() {
+            if let Some(rest) = k.strip_prefix("Device.LocalAgent.Subscription.")
+                && let Some((idx, _)) = rest.split_once('.')
+            {
+                let end = "Device.LocalAgent.Subscription.".len() + idx.len() + 1;
+                if let Some(base) = k.get(..end) {
+                    bases.insert(base);
+                }
+            }
+        }
+        for base in bases {
+            let Some(id) = self.params.get(&format!("{base}ID")) else {
+                continue;
+            };
             let ty = self
                 .params
                 .get(&format!("{base}NotifType"))
@@ -92,13 +108,73 @@ impl State {
             if ty == Some(notif_type) && refl.split(',').any(|r| reference.starts_with(r.trim())) {
                 return Some(id.value.clone());
             }
-            i += 1;
         }
+        None
     }
 
     fn msg_id(&mut self) -> String {
         self.next_msg += 1;
         format!("agent-{}", self.next_msg)
+    }
+
+    fn wrap_outbound(&mut self, cfg: &AgentConfig, payload: Vec<u8>) -> Vec<Vec<u8>> {
+        let Some((sid, next_seq, expected_seq, chunk_size)) = self.session_ctx.as_mut() else {
+            return vec![record::encode_msg(
+                &cfg.endpoint,
+                &cfg.controller,
+                record::USP_VERSION,
+                payload,
+            )];
+        };
+        if *chunk_size == 0 || payload.len() <= *chunk_size {
+            let seq = *next_seq;
+            *next_seq += 1;
+            return vec![record::encode_session_msg(
+                &cfg.endpoint,
+                &cfg.controller,
+                record::USP_VERSION,
+                SessionContextMeta {
+                    session_id: *sid,
+                    sequence_id: seq,
+                    expected_id: *expected_seq,
+                    retransmit_id: 0,
+                    payload_sar_state: SarState::None,
+                    payloadrec_sar_state: SarState::None,
+                },
+                vec![payload],
+            )];
+        }
+        let chunks: Vec<&[u8]> = payload.chunks(*chunk_size).collect();
+        let last = chunks.len().saturating_sub(1);
+        chunks
+            .into_iter()
+            .enumerate()
+            .map(|(i, chunk)| {
+                let seq = *next_seq;
+                *next_seq += 1;
+                let sar = if i == 0 {
+                    SarState::Begin
+                } else if i == last {
+                    SarState::Complete
+                } else {
+                    SarState::Inprocess
+                };
+                record::encode_session_msg(
+                    &cfg.endpoint,
+                    &cfg.controller,
+                    record::USP_VERSION,
+                    SessionContextMeta {
+                        session_id: *sid,
+                        sequence_id: seq,
+                        expected_id: *expected_seq,
+                        retransmit_id: 0,
+                        payload_sar_state: sar,
+                        payloadrec_sar_state: SarState::None,
+                    },
+                    vec![chunk.to_vec()],
+                )
+            })
+            .collect()
     }
 }
 
@@ -231,13 +307,51 @@ impl Agent {
     }
 
     fn send_msg(&self, payload: Vec<u8>) {
-        let rec = record::encode_msg(
-            &self.cfg.endpoint,
-            &self.cfg.controller,
-            record::USP_VERSION,
-            payload,
-        );
-        let _ = self.out.send(rec);
+        let recs = self.lock().wrap_outbound(&self.cfg, payload);
+        for rec in recs {
+            let _ = self.out.send(rec);
+        }
+    }
+
+    /// Enables or disables E2E `SessionContext` mode (with optional SAR `chunk_size` in bytes).
+    pub fn set_session_context(&self, session_id: Option<u64>, chunk_size: usize) {
+        self.lock().session_ctx = session_id.map(|id| (id, 1, 1, chunk_size));
+    }
+
+    /// Count of `SessionContext` records received from the controller.
+    pub fn session_records_received(&self) -> u32 {
+        self.lock().session_records_received
+    }
+
+    /// Mutates a parameter and emits a `ValueChange` notification if subscribed.
+    pub fn value_change(&self, path: &str, value: &str) -> bool {
+        let (sub, msg_id) = {
+            let mut s = self.lock();
+            if let Some(p) = s.params.get_mut(path) {
+                value.clone_into(&mut p.value);
+            } else {
+                s.params.insert(
+                    path.to_owned(),
+                    Param {
+                        value: value.to_owned(),
+                        writable: true,
+                    },
+                );
+            }
+            let Some(sub) = s.subscribed("ValueChange", path) else {
+                return false;
+            };
+            (sub, s.msg_id())
+        };
+        self.send_msg(message::encode_notify(
+            &msg_id,
+            &sub,
+            pb::notify::Notification::ValueChange(pb::notify::ValueChange {
+                param_path: path.to_owned(),
+                param_value: value.to_owned(),
+            }),
+        ));
+        true
     }
 
     /// Sends Periodic! if subscribed.
@@ -309,27 +423,45 @@ impl Agent {
                 let Ok(rec) = ferroacs_usp::pbr::Record::decode(bytes.as_slice()) else {
                     continue;
                 };
-                let Some(ferroacs_usp::pbr::record::RecordType::NoSessionContext(n)) =
-                    rec.record_type
-                else {
-                    continue;
+                let payloads: Vec<Vec<u8>> = match rec.record_type {
+                    Some(ferroacs_usp::pbr::record::RecordType::NoSessionContext(n)) => {
+                        vec![n.payload]
+                    }
+                    Some(ferroacs_usp::pbr::record::RecordType::SessionContext(sc)) => {
+                        let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
+                        s.session_records_received += 1;
+                        if let Some((sid, _, exp, _)) = s.session_ctx.as_mut()
+                            && *sid == sc.session_id
+                        {
+                            *exp = sc.sequence_id.saturating_add(1);
+                        }
+                        sc.payload
+                    }
+                    _ => continue,
                 };
-                let Ok(msg) = pb::Msg::decode(n.payload.as_slice()) else {
-                    continue;
-                };
-                let msg_id = msg.header.map(|h| h.msg_id).unwrap_or_default();
-                let Some(pb::body::MsgBody::Request(r)) = msg.body.and_then(|b| b.msg_body) else {
-                    continue;
-                };
-                let Some(req) = r.req_type else { continue };
-                let responses = handle(&state, &cfg, &http, &msg_id, req).await;
-                for payload in responses {
-                    let _ = out.send(record::encode_msg(
-                        &cfg.endpoint,
-                        &cfg.controller,
-                        record::USP_VERSION,
-                        payload,
-                    ));
+                for raw in payloads {
+                    if raw.is_empty() {
+                        continue;
+                    }
+                    let Ok(msg) = pb::Msg::decode(raw.as_slice()) else {
+                        continue;
+                    };
+                    let msg_id = msg.header.map(|h| h.msg_id).unwrap_or_default();
+                    let Some(pb::body::MsgBody::Request(r)) = msg.body.and_then(|b| b.msg_body)
+                    else {
+                        continue;
+                    };
+                    let Some(req) = r.req_type else { continue };
+                    let responses = handle(&state, &cfg, &http, &msg_id, req).await;
+                    for payload in responses {
+                        let recs = state
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .wrap_outbound(&cfg, payload);
+                        for r in recs {
+                            let _ = out.send(r);
+                        }
+                    }
                 }
             }
         });
@@ -515,9 +647,21 @@ async fn handle(
             let mut created = Vec::new();
             for o in add.create_objs {
                 let n = (1..10_000)
-                    .find(|i| !s.params.contains_key(&format!("{}{i}.ID", o.obj_path)))
+                    .find(|i| {
+                        let prefix = format!("{}{i}.", o.obj_path);
+                        !s.params.keys().any(|k| k.starts_with(&prefix))
+                    })
                     .unwrap_or(10_000);
                 let base = format!("{}{n}.", o.obj_path);
+                if o.param_settings.is_empty() {
+                    s.params.insert(
+                        format!("{base}Enable"),
+                        Param {
+                            value: "true".into(),
+                            writable: true,
+                        },
+                    );
+                }
                 for p in &o.param_settings {
                     s.params.insert(
                         format!("{base}{}", p.param),
@@ -547,13 +691,97 @@ async fn handle(
                 }),
             )]
         }
+        ReqType::GetInstances(gi) => {
+            let mut s = lock();
+            s.received.push("GetInstances".into());
+            let mut results = Vec::new();
+            for req_path in gi.obj_paths {
+                let mut found: BTreeSet<String> = BTreeSet::new();
+                for k in s.params.keys() {
+                    if let Some(rest) = k.strip_prefix(&req_path) {
+                        let parts: Vec<&str> = rest.split('.').collect();
+                        let mut acc = req_path.clone();
+                        for (idx, seg) in parts.iter().enumerate() {
+                            if idx + 1 == parts.len() {
+                                break;
+                            }
+                            acc.push_str(seg);
+                            acc.push('.');
+                            if !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) {
+                                found.insert(acc.clone());
+                                if gi.first_level_only {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                let curr_insts = found
+                    .into_iter()
+                    .map(|inst| {
+                        let mut unique_keys = BTreeMap::new();
+                        for k in ["Alias", "ID", "EndpointID", "Name"] {
+                            if let Some(p) = s.params.get(&format!("{inst}{k}")) {
+                                unique_keys.insert(k.to_owned(), p.value.clone());
+                            }
+                        }
+                        pb::get_instances_resp::CurrInstance {
+                            instantiated_obj_path: inst,
+                            unique_keys,
+                        }
+                    })
+                    .collect();
+                results.push(pb::get_instances_resp::RequestedPathResult {
+                    requested_path: req_path,
+                    err_code: 0,
+                    err_msg: String::new(),
+                    curr_insts,
+                });
+            }
+            vec![message::encode_response(
+                msg_id,
+                MsgType::GetInstancesResp,
+                RespType::GetInstancesResp(pb::GetInstancesResp {
+                    req_path_results: results,
+                }),
+            )]
+        }
+        ReqType::GetSupportedProtocol(_) => {
+            lock().received.push("GetSupportedProtocol".into());
+            vec![message::encode_response(
+                msg_id,
+                MsgType::GetSupportedProtoResp,
+                RespType::GetSupportedProtocolResp(pb::GetSupportedProtocolResp {
+                    agent_supported_protocol_versions: "1.0,1.1,1.2,1.3,1.4,1.5".into(),
+                }),
+            )]
+        }
         ReqType::Operate(op) => operate(state, cfg, http, msg_id, op).await,
-        ReqType::Delete(_) => {
-            lock().received.push("Delete".into());
+        ReqType::Delete(del) => {
+            use pb::delete_resp::deleted_object_result::{OperationStatus, operation_status};
+            let mut s = lock();
+            s.received.push("Delete".into());
+            let mut deleted_obj_results = Vec::new();
+            for path in del.obj_paths {
+                s.params.retain(|k, _| !k.starts_with(&path));
+                deleted_obj_results.push(pb::delete_resp::DeletedObjectResult {
+                    requested_path: path.clone(),
+                    oper_status: Some(OperationStatus {
+                        oper_status: Some(operation_status::OperStatus::OperSuccess(
+                            operation_status::OperationSuccess {
+                                affected_paths: vec![path],
+                                unaffected_path_errs: vec![],
+                            },
+                        )),
+                    }),
+                });
+            }
             vec![message::encode_response(
                 msg_id,
                 MsgType::DeleteResp,
-                RespType::DeleteResp(pb::DeleteResp::default()),
+                RespType::DeleteResp(pb::DeleteResp {
+                    deleted_obj_results,
+                }),
             )]
         }
         _ => vec![message::encode_error(msg_id, 7000, "unsupported")],
@@ -661,6 +889,50 @@ async fn operate(
             let mut s = lock();
             s.pending_boot = Some(("RemoteReboot".into(), op.command_key.clone()));
             s.reconnect = true;
+        }
+        return out;
+    }
+    if op.command == "Device.SelfTestDiagnostics()" {
+        let mut output_args = BTreeMap::new();
+        output_args.insert("Status".into(), "Complete".into());
+        output_args.insert("Results".into(), "PASS".into());
+        return vec![message::encode_response(
+            msg_id,
+            MsgType::OperateResp,
+            RespType::OperateResp(pb::OperateResp {
+                operation_results: vec![OperationResult {
+                    executed_command: op.command,
+                    operation_resp: Some(R::ReqOutputArgs(
+                        pb::operate_resp::operation_result::OutputArgs { output_args },
+                    )),
+                }],
+            }),
+        )];
+    }
+    if op.command == "Device.IP.Diagnostics.IPPing()" {
+        let mut out = vec![ok(&op.command)];
+        let (sub, nid) = {
+            let mut s = lock();
+            (s.subscribed("OperationComplete", &op.command), s.msg_id())
+        };
+        if let Some(sub) = sub {
+            use pb::notify::operation_complete::{OperationResp as OR, OutputArgs};
+            let mut output_args = BTreeMap::new();
+            output_args.insert("DiagnosticsState".into(), "Complete".into());
+            output_args.insert("SuccessCount".into(), "4".into());
+            if let Some(host) = op.input_args.get("Host") {
+                output_args.insert("Host".into(), host.clone());
+            }
+            out.push(message::encode_notify(
+                &nid,
+                &sub,
+                pb::notify::Notification::OperComplete(pb::notify::OperationComplete {
+                    obj_path: "Device.IP.Diagnostics.".into(),
+                    command_name: "IPPing()".into(),
+                    command_key: op.command_key,
+                    operation_resp: Some(OR::ReqOutputArgs(OutputArgs { output_args })),
+                }),
+            ));
         }
         return out;
     }

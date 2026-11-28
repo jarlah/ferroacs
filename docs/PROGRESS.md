@@ -80,6 +80,22 @@ Done (2026-11-28):
     for `B`-flagged params; SD-18 missing PII skips PII in GPV/SPV while logging defect.
   - E2E tests added for SD-08, SD-18/P-10, SD-19, P-15, P-17, D-15, J-12, J-17, J-18, C-03, C-07,
     T-03 (in-process SMTP sink), and T-04 (`StartJob`).
+- Full TR-069 & TR-369 protocol command coverage + E2E USP `SessionContext`:
+  - CWMP (`ferroacs-cwmp`, `cwmp/flow.rs`, `uploads.rs`): wired `AddObject` (with optional follow-up
+    SPV), `DeleteObject`, `GetParameterAttributes`, `SetParameterAttributes`, `Upload` (+ HTTP
+    `PUT`/`POST /uploads/{id}/{token}` sink & `TransferComplete` correlation), `ScheduleInform`,
+    `ChangeDUState`, and CPE→ACS `DUStateChangeComplete` (added to `ACS_METHODS`).
+  - USP (`ferroacs-usp`, `usp/mod.rs`, `usp/flow.rs`): added `GetInstances`, `GetSupportedProtocol`,
+    general `Add`/`Delete`, sync & async `Operate` (`OperationComplete` correlation), `ValueChange`
+    live merge into `devices.params`, `Subscribe`/`Unsubscribe`, and Postgres-backed E2E
+    `SessionContextRecord` (`usp_sessions`) with `PayloadSarState` segmentation/reassembly.
+  - Unified queue & interfaces: migration `0007_device_commands.sql`, REST API
+    (`/api/v1/devices/{id}/commands`, `/api/v1/commands/{id}`), CLI (`ferroacs device add-object`,
+    `delete-object`, `operate`, `get-instances`, `get-attributes`, `set-attributes`, `upload`,
+    `schedule-inform`, `change-du-state`, `supported-protocol`, `subscribe`, `unsubscribe`,
+    `commands`, `command`), Web UI Device Commands tab, `ferroacs-sim` CWMP/USP support,
+    `e2e_commands` suite, and OB-USP-Agent interop checks (`GetSupportedProtocol`, `GetInstances`,
+    `Operate Device.SelfTestDiagnostics()`).
 
 ## Decisions log
 - ADR-0016: version-keyed memo for unit type snapshots.

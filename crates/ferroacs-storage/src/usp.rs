@@ -157,3 +157,98 @@ pub async fn append_events<E: Serialize + Sync>(
     .rows_affected()
         > 0)
 }
+
+/// Stored E2E USP `SessionContext` state for one agent (TR-369 §6.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UspSession {
+    pub session_id: u64,
+    pub next_seq: u64,
+    pub expected_seq: u64,
+    pub sar_buf: Vec<u8>,
+}
+
+/// Loads the active E2E `SessionContext` for a device, if any.
+pub async fn load_session(pool: &PgPool, device: &DeviceId) -> StorageResult<Option<UspSession>> {
+    let row = sqlx::query!(
+        "SELECT session_id, next_seq, expected_seq, sar_buf FROM usp_sessions WHERE device_id = $1",
+        device as &DeviceId
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| UspSession {
+        session_id: r.session_id.cast_unsigned(),
+        next_seq: r.next_seq.cast_unsigned(),
+        expected_seq: r.expected_seq.cast_unsigned(),
+        sar_buf: r.sar_buf,
+    }))
+}
+
+/// Upserts an agent's E2E `SessionContext` state. When `session_id` changes, resets `next_seq` to 1.
+pub async fn upsert_session(
+    pool: &PgPool,
+    device: &DeviceId,
+    session_id: u64,
+    expected_seq: u64,
+    sar_buf: &[u8],
+) -> StorageResult<UspSession> {
+    let sid = session_id.cast_signed();
+    let exp = expected_seq.cast_signed();
+    let row = sqlx::query!(
+        r#"INSERT INTO usp_sessions (device_id, session_id, next_seq, expected_seq, sar_buf, updated_at)
+           VALUES ($1, $2, 1, $3, $4, now())
+           ON CONFLICT (device_id) DO UPDATE SET
+               next_seq     = CASE WHEN usp_sessions.session_id = EXCLUDED.session_id THEN usp_sessions.next_seq ELSE 1 END,
+               session_id   = EXCLUDED.session_id,
+               expected_seq = EXCLUDED.expected_seq,
+               sar_buf      = EXCLUDED.sar_buf,
+               updated_at   = now()
+           RETURNING session_id, next_seq, expected_seq, sar_buf"#,
+        device as &DeviceId,
+        sid,
+        exp,
+        sar_buf
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(UspSession {
+        session_id: row.session_id.cast_unsigned(),
+        next_seq: row.next_seq.cast_unsigned(),
+        expected_seq: row.expected_seq.cast_unsigned(),
+        sar_buf: row.sar_buf,
+    })
+}
+
+/// Atomically allocates the next outbound `sequence_id` for an active E2E session.
+/// Returns `(session_id, allocated_seq, expected_seq)` if an E2E session is active.
+pub async fn next_session_seq(
+    pool: &PgPool,
+    device: &DeviceId,
+) -> StorageResult<Option<(u64, u64, u64)>> {
+    let row = sqlx::query!(
+        r#"UPDATE usp_sessions
+           SET next_seq = next_seq + 1, updated_at = now()
+           WHERE device_id = $1
+           RETURNING session_id, next_seq - 1 AS "seq!", expected_seq"#,
+        device as &DeviceId
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| {
+        (
+            r.session_id.cast_unsigned(),
+            r.seq.cast_unsigned(),
+            r.expected_seq.cast_unsigned(),
+        )
+    }))
+}
+
+/// Clears any stored E2E session for `device` (e.g. on Disconnect or `NoSessionContext`).
+pub async fn clear_session(pool: &PgPool, device: &DeviceId) -> StorageResult<()> {
+    sqlx::query!(
+        "DELETE FROM usp_sessions WHERE device_id = $1",
+        device as &DeviceId
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
