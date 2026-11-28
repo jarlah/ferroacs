@@ -75,12 +75,20 @@ def main():
         ws.call("Network.setCookie", name="ferroacs_ui", value=cookie, domain="127.0.0.1", path="/")
         sizes = {"phone": (390, 844, True), "tablet": (820, 1180, True), "desktop": (1440, 900, False)}
         for spec in sys.argv[1:]:
-            name, path, size, theme = spec.split("|")
+            # Optional extra fields: "collapsed" clicks the sidebar collapse button; "js:<code>"
+            # runs JavaScript first (open a tab, pick a select option, ...).
+            name, path, size, theme, *extra = spec.split("|")
             w, h, mobile = sizes[size]
             ws.call("Emulation.setDeviceMetricsOverride", width=w, height=h, deviceScaleFactor=1, mobile=mobile)
             ws.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
             ws.call("Page.navigate", url=BASE + path)
             time.sleep(3.5)
+            for js in (e[3:] for e in extra if e.startswith("js:")):
+                ws.call("Runtime.evaluate", expression=js)
+                time.sleep(0.8)
+            if "collapsed" in extra:
+                ws.call("Runtime.evaluate", expression="document.querySelector('.collapse-btn').click()")
+                time.sleep(0.8)
             errs = ws.call("Runtime.evaluate", expression="document.title + ' | ' + (document.querySelector('.state.error h3')||{}).textContent", returnByValue=True)
             shot = ws.call("Page.captureScreenshot", format="png")
             fn = os.path.join(OUT, f"{name}-{size}-{theme}.png")

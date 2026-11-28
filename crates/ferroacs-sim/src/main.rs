@@ -38,6 +38,14 @@ enum Cmd {
         duration: u64,
         #[arg(long, default_value_t = 2000)]
         max_in_flight: usize,
+        /// Give every device one unmeasured session first (measure the steady state).
+        #[arg(long)]
+        warmup: bool,
+        /// A second measured phase right after the first, e.g. a 10x burst.
+        #[arg(long, requires = "burst_duration")]
+        burst_rate: Option<f64>,
+        #[arg(long)]
+        burst_duration: Option<u64>,
         #[arg(long)]
         username: Option<String>,
         #[arg(long)]
@@ -79,15 +87,22 @@ async fn main() -> anyhow::Result<()> {
             max_in_flight,
             username,
             password,
+            warmup,
+            burst_rate,
+            burst_duration,
         } => {
+            let mut phases = vec![(rate, Duration::from_secs(duration))];
+            if let (Some(r), Some(d)) = (burst_rate, burst_duration) {
+                phases.push((r, Duration::from_secs(d)));
+            }
             let report = load::run(LoadConfig {
                 acs_url: acs,
                 username,
                 password,
                 devices,
                 first_serial,
-                rate,
-                duration: Duration::from_secs(duration),
+                warmup,
+                phases,
                 max_in_flight,
             })
             .await?;

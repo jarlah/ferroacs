@@ -30,6 +30,7 @@ pub fn Icon(name: &'static str) -> impl IntoView {
         "moon" => "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
         "logout" => "M9 21H5V3h4M16 17l5-5-5-5M21 12H9",
         "plus" => "M12 5v14M5 12h14",
+        "x" => "M18 6 6 18M6 6l12 12",
         "zap" => "M13 2 3 14h9l-1 8 10-12h-9z",
         "refresh" => "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7",
         "alert" => {
@@ -463,23 +464,23 @@ pub fn Shell(user: User, children: Children) -> impl IntoView {
                 <div class="brand"><div class="logo"><Icon name="zap"/></div><span>"ferroacs"</span></div>
                 <nav class="nav" on:click=close>
                     <div class="section">"Overview"</div>
-                    <A href="/"><Icon name="home"/><span>"Dashboard"</span></A>
-                    <A href="/reports"><Icon name="reports"/><span>"Reports"</span></A>
+                    <A href="/" attr:title="Dashboard"><Icon name="home"/><span>"Dashboard"</span></A>
+                    <A href="/reports" attr:title="Reports"><Icon name="reports"/><span>"Reports"</span></A>
                     <div class="section">"Fleet"</div>
-                    <A href="/devices"><Icon name="devices"/><span>"Devices"</span></A>
-                    <A href="/unit-types"><Icon name="types"/><span>"Unit types"</span></A>
-                    <A href="/jobs"><Icon name="jobs"/><span>"Jobs"</span></A>
-                    <A href="/syslog"><Icon name="logs"/><span>"Syslog"</span></A>
+                    <A href="/devices" attr:title="Devices"><Icon name="devices"/><span>"Devices"</span></A>
+                    <A href="/unit-types" attr:title="Unit types"><Icon name="types"/><span>"Unit types"</span></A>
+                    <A href="/jobs" attr:title="Jobs"><Icon name="jobs"/><span>"Jobs"</span></A>
+                    <A href="/syslog" attr:title="Syslog"><Icon name="logs"/><span>"Syslog"</span></A>
                     <div class="section">"System"</div>
-                    <Show when=move || admin><A href="/users"><Icon name="users"/><span>"Users"</span></A></Show>
-                    <A href="/cluster"><Icon name="cluster"/><span>"Cluster"</span></A>
+                    <Show when=move || admin><A href="/users" attr:title="Users"><Icon name="users"/><span>"Users"</span></A></Show>
+                    <A href="/cluster" attr:title="Cluster"><Icon name="cluster"/><span>"Cluster"</span></A>
                 </nav>
             </aside>
             <div class="overlay" on:click=close></div>
             <div class="main">
                 <header class="topbar">
                     <button class="icon-btn only-mobile" aria-label="Open menu" on:click=move |_| drawer.update(|d| *d = !*d)><Icon name="menu"/></button>
-                    <button class="icon-btn only-desktop" aria-label="Collapse sidebar" on:click=move |_| collapsed.update(|c| *c = !*c)><Icon name="collapse"/></button>
+                    <button class="icon-btn only-desktop collapse-btn" aria-label="Collapse sidebar" title="Collapse sidebar" on:click=move |_| collapsed.update(|c| *c = !*c)><Icon name="collapse"/></button>
                     <form class="search" role="search" on:submit=on_search>
                         <Icon name="search"/>
                         <input type="search" placeholder="Search devices by id, serial or IP…" aria-label="Search devices"
@@ -525,4 +526,204 @@ pub fn LinkButton(
     #[prop(optional)] primary: bool,
 ) -> impl IntoView {
     view! { <A href=href attr:class=if primary { "btn primary" } else { "btn" }>{children()}</A> }
+}
+
+/// One editable row; signals per field so typing never re-renders the list (keeps focus).
+#[derive(Clone, Copy)]
+pub struct EditRow {
+    pub id: u32,
+    pub path: RwSignal<String>,
+    pub op: RwSignal<String>,
+    pub value: RwSignal<String>,
+}
+
+impl EditRow {
+    pub fn new(id: u32, op: &str) -> Self {
+        Self {
+            id,
+            path: RwSignal::new(String::new()),
+            op: RwSignal::new(op.to_owned()),
+            value: RwSignal::new(String::new()),
+        }
+    }
+}
+
+fn add_row(rows: RwSignal<Vec<EditRow>>, next: StoredValue<u32>, op: &str) {
+    let id = next.get_value();
+    next.set_value(id + 1);
+    rows.update(|r| r.push(EditRow::new(id, op)));
+}
+
+/// Desired values (`path = value`) checked against the unit type schema: the path must exist
+/// and be writable, and the value must parse as the parameter's type.
+pub fn build_values(
+    rows: &[EditRow],
+    schema: &ferroacs_model::schema::Schema,
+) -> Result<ferroacs_model::api::Values, String> {
+    use ferroacs_model::param::{ParameterPath, TypedValue};
+    let mut out = ferroacs_model::api::Values::new();
+    for r in rows {
+        let p = r.path.get_untracked();
+        let p = p.trim();
+        if p.is_empty() {
+            continue;
+        }
+        let path = ParameterPath::try_from(p).map_err(|e| format!("{p}: {e}"))?;
+        let def = schema
+            .get(&path)
+            .ok_or_else(|| format!("{p} is not in this unit type's parameters"))?;
+        if !def.flags.is_writable() {
+            return Err(format!("{p} is read-only"));
+        }
+        let v =
+            TypedValue::new(def.ty, r.value.get_untracked()).map_err(|e| format!("{p}: {e}"))?;
+        out.insert(path, v);
+    }
+    if out.is_empty() {
+        return Err("Add at least one value".into());
+    }
+    Ok(out)
+}
+
+/// Editor for desired values with path suggestions from the unit type schema.
+#[component]
+pub fn ValuesEditor(
+    rows: RwSignal<Vec<EditRow>>,
+    schema: ferroacs_model::schema::Schema,
+) -> impl IntoView {
+    let next = StoredValue::new(1000u32);
+    if rows.get_untracked().is_empty() {
+        add_row(rows, next, "");
+    }
+    let list_id = "values-editor-paths";
+    let options = schema
+        .iter()
+        .filter(|d| d.flags.is_writable())
+        .map(|d| view! { <option value=d.path.to_string()>{format!("{:?}", d.ty)}</option> })
+        .collect_view();
+    view! {
+        <div class="edit-rows">
+            <datalist id=list_id>{options}</datalist>
+            <For each=move || rows.get() key=|r| r.id let:r>
+                <div class="edit-row">
+                    <input class="input mono" list=list_id placeholder="Device.WiFi.SSID.1.SSID" prop:value=move || r.path.get() on:input=move |e| r.path.set(event_target_value(&e))/>
+                    <span class="op">"="</span>
+                    <input class="input" placeholder="value" prop:value=move || r.value.get() on:input=move |e| r.value.set(event_target_value(&e))/>
+                    <button class="btn ghost icon" type="button" aria-label="Remove" on:click=move |_| rows.update(|v| v.retain(|x| x.id != r.id))><Icon name="x"/></button>
+                </div>
+            </For>
+            <button class="btn ghost small" type="button" on:click=move |_| add_row(rows, next, "")><Icon name="plus"/>"Add value"</button>
+        </div>
+    }
+}
+
+const COND_OPS: [(&str, &str); 10] = [
+    ("eq", "="),
+    ("ne", "≠"),
+    ("like", "like"),
+    ("not_like", "not like"),
+    ("lt", "<"),
+    ("le", "≤"),
+    ("gt", ">"),
+    ("ge", "≥"),
+    ("exists", "exists"),
+    ("missing", "missing"),
+];
+
+/// Group filter conditions (all must hold). `=`/`≠` compare numerically when the schema says
+/// the parameter is numeric; `<` … `≥` need a number; `like` uses `%` and `_` wildcards.
+pub fn build_filter(
+    rows: &[EditRow],
+    schema: &ferroacs_model::schema::Schema,
+) -> Result<ferroacs_model::group::GroupFilter, String> {
+    use ferroacs_model::group::{Condition, GroupFilter, NumOp, TextOp};
+    use ferroacs_model::param::{ParamType, ParameterPath};
+    let mut out = Vec::new();
+    for r in rows {
+        let p = r.path.get_untracked();
+        let p = p.trim();
+        if p.is_empty() {
+            continue;
+        }
+        let path = ParameterPath::try_from(p).map_err(|e| format!("{p}: {e}"))?;
+        let numeric = schema.get(&path).is_some_and(|d| {
+            matches!(
+                d.ty,
+                ParamType::Int | ParamType::UnsignedInt | ParamType::Long | ParamType::UnsignedLong
+            )
+        });
+        let value = r.value.get_untracked();
+        let num = || {
+            value
+                .trim()
+                .parse::<i64>()
+                .map_err(|_| format!("{p}: \"{value}\" is not a whole number"))
+        };
+        let op = r.op.get_untracked();
+        out.push(match op.as_str() {
+            "exists" => Condition::Exists { path },
+            "missing" => Condition::Missing { path },
+            "lt" | "le" | "gt" | "ge" => Condition::Number {
+                path,
+                op: match op.as_str() {
+                    "lt" => NumOp::Lt,
+                    "le" => NumOp::Le,
+                    "gt" => NumOp::Gt,
+                    _ => NumOp::Ge,
+                },
+                value: num()?,
+            },
+            "eq" | "ne" if numeric => Condition::Number {
+                path,
+                op: if op == "eq" { NumOp::Eq } else { NumOp::Ne },
+                value: num()?,
+            },
+            _ => Condition::Text {
+                path,
+                op: match op.as_str() {
+                    "ne" => TextOp::Ne,
+                    "like" => TextOp::Like,
+                    "not_like" => TextOp::NotLike,
+                    _ => TextOp::Eq,
+                },
+                value,
+            },
+        });
+    }
+    Ok(GroupFilter(out))
+}
+
+/// Condition builder for group filters; no conditions = every device of the unit type.
+#[component]
+pub fn ConditionBuilder(
+    rows: RwSignal<Vec<EditRow>>,
+    schema: ferroacs_model::schema::Schema,
+) -> impl IntoView {
+    let next = StoredValue::new(1u32);
+    let list_id = "condition-builder-paths";
+    let options = schema
+        .iter()
+        .map(|d| view! { <option value=d.path.to_string()/> })
+        .collect_view();
+    view! {
+        <div class="edit-rows">
+            <datalist id=list_id>{options}</datalist>
+            <Show when=move || rows.get().is_empty()>
+                <span class="help">"No conditions: the group contains every device of this unit type."</span>
+            </Show>
+            <For each=move || rows.get() key=|r| r.id let:r>
+                <div class="edit-row">
+                    <input class="input mono" list=list_id placeholder="Device.DeviceInfo.ModelName" prop:value=move || r.path.get() on:input=move |e| r.path.set(event_target_value(&e))/>
+                    <select class="input op" on:change=move |e| r.op.set(event_target_value(&e))>
+                        {COND_OPS.iter().map(|(v, l)| view! { <option value=*v selected=move || r.op.get() == *v>{*l}</option> }).collect_view()}
+                    </select>
+                    <Show when=move || !matches!(r.op.get().as_str(), "exists" | "missing") fallback=|| view! { <span></span> }>
+                        <input class="input" placeholder="value (% and _ for like)" prop:value=move || r.value.get() on:input=move |e| r.value.set(event_target_value(&e))/>
+                    </Show>
+                    <button class="btn ghost icon" type="button" aria-label="Remove" on:click=move |_| rows.update(|v| v.retain(|x| x.id != r.id))><Icon name="x"/></button>
+                </div>
+            </For>
+            <button class="btn ghost small" type="button" on:click=move |_| add_row(rows, next, "eq")><Icon name="plus"/>"Add condition"</button>
+        </div>
+    }
 }

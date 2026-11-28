@@ -84,3 +84,12 @@ pub async fn snapshot_counts(pool: &PgPool) -> StorageResult<(u64, u64)> {
     }
     Ok((devices, rows))
 }
+
+/// Vacuums the high-churn session tables (seconds apart, faster than autovacuum's naptime).
+pub async fn vacuum_session_tables(pool: &PgPool) -> StorageResult<()> {
+    // VACUUM cannot run inside a transaction block; a plain pooled execute is outside one.
+    sqlx::query("VACUUM (SKIP_LOCKED) cwmp_sessions, usp_requests")
+        .execute(pool)
+        .await?;
+    Ok(())
+}

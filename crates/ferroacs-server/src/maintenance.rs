@@ -14,6 +14,7 @@ const TICK: Duration = Duration::from_secs(300);
 const SNAPSHOT_EVERY: time::Duration = time::Duration::hours(1);
 
 pub async fn worker(state: AppState) {
+    tokio::spawn(session_vacuum(state.clone()));
     let mut t = tokio::time::interval(TICK);
     loop {
         t.tick().await;
@@ -60,4 +61,15 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<Report> {
 pub struct Report {
     pub snapshot: Option<(u64, u64)>,
     pub chunks_dropped: i64,
+}
+
+/// Every node vacuums the session tables every 30 s (cheap; SKIP_LOCKED if another node is).
+async fn session_vacuum(state: AppState) {
+    let mut t = tokio::time::interval(Duration::from_secs(30));
+    loop {
+        t.tick().await;
+        if let Err(e) = maintenance::vacuum_session_tables(&state.pool).await {
+            tracing::debug!(error = %e, "session table vacuum failed");
+        }
+    }
 }

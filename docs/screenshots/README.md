@@ -13,6 +13,9 @@ DevTools protocol).
 | ![Devices](devices-desktop-light.png) | ![Unit type](unit-type-desktop-light.png) |
 | ![Jobs](jobs-desktop-light.png) | ![Users](users-desktop-light.png) |
 
+| ![Collapsed sidebar](sidebar-collapsed-desktop-light.png) | ![Group condition builder](groups-builder-desktop-light.png) |
+| ![Configuration job values](new-job-config-desktop-light.png) | ![Collapsed sidebar dark](sidebar-collapsed-desktop-dark.png) |
+
 Phone and tablet:
 
 | | | | |

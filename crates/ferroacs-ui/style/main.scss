@@ -192,10 +192,24 @@ h3 { font-size: var(--text-md); font-weight: 600; }
     svg { flex: none; width: 18px; height: 18px; }
   }
 }
+// Collapsed (desktop): icons only. Labels leave the layout entirely (opacity alone keeps their
+// width, which pushed every icon off-centre by its label length); section titles become rules.
 .app.collapsed {
-  .brand span, .nav .section, .nav a span { opacity: 0; pointer-events: none; }
-  .nav a { justify-content: center; }
+  .brand { justify-content: center; padding: 0; gap: 0; }
+  .brand span { display: none; }
+  .nav { padding-inline: var(--space-2); }
+  .nav .section {
+    height: 1px;
+    margin: var(--space-3) var(--space-2);
+    overflow: hidden;
+    font-size: 0;
+    background: var(--border);
+  }
+  .nav a { justify-content: center; gap: 0; padding-inline: 0; }
+  .nav a span { display: none; }
+  .collapse-btn svg { transform: rotate(180deg); }
 }
+.collapse-btn svg { transition: transform 0.25s var(--ease); }
 
 .main { min-width: 0; display: flex; flex-direction: column; }
 .topbar {
@@ -282,8 +296,12 @@ h3 { font-size: var(--text-md); font-weight: 600; }
     z-index: 25;
     background: rgb(5 8 15 / 45%);
   }
-  .app.collapsed .brand span, .app.collapsed .nav .section, .app.collapsed .nav a span { opacity: 1; }
-  .app.collapsed .nav a { justify-content: flex-start; }
+  // The drawer always shows labels, whatever the desktop collapse state.
+  .app.collapsed .brand { justify-content: flex-start; padding: 0 var(--space-4); gap: var(--space-3); }
+  .app.collapsed .brand span, .app.collapsed .nav a span { display: inline; }
+  .app.collapsed .nav { padding-inline: var(--space-3); }
+  .app.collapsed .nav .section { height: auto; margin: var(--space-4) var(--space-2) var(--space-1); font-size: var(--text-xs); background: none; }
+  .app.collapsed .nav a { justify-content: flex-start; gap: var(--space-3); padding-inline: var(--space-3); }
   .only-mobile { display: inline-grid; }
   .only-desktop { display: none; }
   .topbar { padding: 0 var(--space-3); gap: var(--space-2); }
@@ -625,6 +643,16 @@ table.table {
 .small { font-size: var(--text-sm); }
 .right { margin-left: auto; }
 
+// Row editors (desired values, group conditions).
+.edit-rows { display: flex; flex-direction: column; gap: var(--space-2); align-items: flex-start; width: 100%; }
+.edit-row {
+  display: grid; grid-template-columns: minmax(0, 2fr) auto minmax(0, 1fr) auto;
+  gap: var(--space-2); align-items: center; width: 100%;
+  .op { color: var(--text-3); text-align: center; }
+  select.op { min-width: 7.5rem; }
+}
+.btn.icon { padding: var(--space-2); }
+
 // Phone overrides (last, so they win over the component rules above).
 @media (max-width: 640px) {
   .grid.stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
@@ -634,4 +662,6 @@ table.table {
   .search { min-width: 0; max-width: none; }
   .topbar .spacer { display: none; }
   .page-head h1 { font-size: var(--text-lg); }
+  .edit-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .edit-row > :nth-child(1) { grid-column: 1 / -1; }
 }

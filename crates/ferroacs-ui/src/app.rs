@@ -42,21 +42,21 @@ pub fn App() -> impl IntoView {
         <Toasts/>
         <Router>
             <Routes fallback=NotFound>
-                <Route path=path!("/login") view=Login/>
+                <Route path=path!("/login") view=|| view! { <Title text="Sign in"/><Login/> }/>
                 <ParentRoute path=path!("") view=Protected>
-                    <Route path=path!("/") view=DashboardPage/>
-                    <Route path=path!("/reports") view=ReportsPage/>
-                    <Route path=path!("/devices") view=DevicesPage/>
-                    <Route path=path!("/devices/:id") view=DevicePage/>
-                    <Route path=path!("/unit-types") view=UnitTypesPage/>
-                    <Route path=path!("/unit-types/:id") view=UnitTypePage/>
-                    <Route path=path!("/profiles/:id") view=ProfilePage/>
-                    <Route path=path!("/jobs") view=JobsPage/>
-                    <Route path=path!("/jobs/new") view=NewJobPage/>
-                    <Route path=path!("/jobs/:id") view=JobPage/>
-                    <Route path=path!("/syslog") view=SyslogPage/>
-                    <Route path=path!("/users") view=UsersPage/>
-                    <Route path=path!("/cluster") view=ClusterPage/>
+                    <Route path=path!("/") view=|| view! { <Title text="Dashboard"/><DashboardPage/> }/>
+                    <Route path=path!("/reports") view=|| view! { <Title text="Reports"/><ReportsPage/> }/>
+                    <Route path=path!("/devices") view=|| view! { <Title text="Devices"/><DevicesPage/> }/>
+                    <Route path=path!("/devices/:id") view=|| view! { <ParamTitle prefix="Device"/><DevicePage/> }/>
+                    <Route path=path!("/unit-types") view=|| view! { <Title text="Unit types"/><UnitTypesPage/> }/>
+                    <Route path=path!("/unit-types/:id") view=|| view! { <ParamTitle prefix="Unit type"/><UnitTypePage/> }/>
+                    <Route path=path!("/profiles/:id") view=|| view! { <ParamTitle prefix="Profile"/><ProfilePage/> }/>
+                    <Route path=path!("/jobs") view=|| view! { <Title text="Jobs"/><JobsPage/> }/>
+                    <Route path=path!("/jobs/new") view=|| view! { <Title text="New job"/><NewJobPage/> }/>
+                    <Route path=path!("/jobs/:id") view=|| view! { <ParamTitle prefix="Job"/><JobPage/> }/>
+                    <Route path=path!("/syslog") view=|| view! { <Title text="Syslog"/><SyslogPage/> }/>
+                    <Route path=path!("/users") view=|| view! { <Title text="Users"/><UsersPage/> }/>
+                    <Route path=path!("/cluster") view=|| view! { <Title text="Cluster"/><ClusterPage/> }/>
                 </ParentRoute>
             </Routes>
         </Router>
@@ -76,4 +76,11 @@ fn Protected() -> impl IntoView {
             }}
         </Transition>
     }
+}
+
+/// Page title from the route's `:id` (device id, job number, …).
+#[component]
+fn ParamTitle(prefix: &'static str) -> impl IntoView {
+    let params = leptos_router::hooks::use_params_map();
+    view! { <Title text=move || format!("{prefix} {}", params.get().get("id").unwrap_or_default())/> }
 }

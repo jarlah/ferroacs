@@ -94,6 +94,10 @@ usp-golden:
     crates/ferroacs-usp/tests/golden/encode.sh
     UPDATE_GOLDEN=1 cargo test -q -p ferroacs-usp --test golden
 
+# Interop suite: SimulaTR69 (CWMP) and OB-USP-Agent (USP) against a real server (ADR-0015)
+interop: db-up
+    ./scripts/interop.sh
+
 # Sustained + burst load test (see docs/PERFORMANCE.md)
 loadtest devices="1000000" rate="116" burst="1160" duration="300": db-up
     cargo build --release -p ferroacs-server -p ferroacs-sim

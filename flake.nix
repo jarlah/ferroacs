@@ -31,6 +31,14 @@
         config.allowUnfreePredicate = pkg: builtins.elem (nixpkgs.lib.getName pkg) ["timescaledb"];
       };
   in {
+    # Independent clients for the interop suite (`just interop`, ADR-0015).
+    packages = forAllSystems (system: let
+      pkgs = nixpkgsFor system;
+    in {
+      obuspa = pkgs.callPackage ./nix/obuspa.nix {};
+      simulatr69 = pkgs.callPackage ./nix/simulatr69.nix {};
+    });
+
     devShells = forAllSystems (system: let
       pkgs = nixpkgsFor system;
       rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;

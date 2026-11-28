@@ -5,8 +5,9 @@ use leptos_router::hooks::{use_navigate, use_params_map, use_query_map};
 
 use super::overview::SyslogTable;
 use crate::components::{
-    ConfirmButton, Empty, Icon, LinkButton, Loading, StackedBars, ago, badge, fmt_time, js_escape,
-    msg, status_badge, thousands, toaster, view_result,
+    ConditionBuilder, ConfirmButton, EditRow, Empty, Icon, LinkButton, Loading, StackedBars,
+    ValuesEditor, ago, badge, build_filter, build_values, fmt_time, js_escape, msg, status_badge,
+    thousands, toaster, view_result,
 };
 use crate::server::{
     JobRow, JobView, ProfileView, UnitTypeRow, UnitTypeView, UserRow, all_jobs, create_group,
@@ -89,7 +90,7 @@ pub fn UnitTypePage() -> impl IntoView {
     let toast = toaster();
     let pname = RwSignal::new(String::new());
     let gname = RwSignal::new(String::new());
-    let gfilter = RwSignal::new(String::from("[]"));
+    let gconds = RwSignal::new(Vec::<EditRow>::new());
     let pfilter = RwSignal::new(String::new());
     view! {
         <Transition fallback=|| view! { <div class="card"><Loading rows=8/></div> }>
@@ -145,12 +146,13 @@ pub fn UnitTypePage() -> impl IntoView {
                         "groups" => view! {
                             <div class="card">
                                 <Show when=move || w>
-                                    <form class="card-body form-grid" on:submit=move |ev: leptos::ev::SubmitEvent| { ev.prevent_default(); let (n, f) = (gname.get_untracked(), gfilter.get_untracked());
-                                        leptos::task::spawn_local(async move { match create_group(utid, n, None, f).await { Ok(_) => { toast.ok("Group created"); data.refetch(); } Err(e) => toast.error(msg(&e)) } }); }>
-                                        <div class="field"><label>"Name"</label><input class="input" prop:value=move || gname.get() on:input=move |e| gname.set(event_target_value(&e))/></div>
-                                        <div class="field"><label>"Filter (JSON conditions)"</label><input class="input mono" prop:value=move || gfilter.get() on:input=move |e| gfilter.set(event_target_value(&e))/>
-                                            <span class="help">{r#"e.g. [{"kind":"text","path":"Device.DeviceInfo.ModelName","op":"eq","value":"X1"}]"#}</span></div>
-                                        <div class="field" style="justify-content:flex-end"><button class="btn" type="submit"><Icon name="plus"/>"Add group"</button></div>
+                                    <form class="card-body stack" on:submit={ let schema = ut.schema.clone(); move |ev: leptos::ev::SubmitEvent| { ev.prevent_default();
+                                        let f = match build_filter(&gconds.get_untracked(), &schema) { Ok(f) => serde_json::to_string(&f).unwrap_or_default(), Err(e) => { toast.error(e); return; } };
+                                        let n = gname.get_untracked();
+                                        leptos::task::spawn_local(async move { match create_group(utid, n, None, f).await { Ok(_) => { toast.ok("Group created"); gname.set(String::new()); gconds.set(Vec::new()); data.refetch(); } Err(e) => toast.error(msg(&e)) } }); } }>
+                                        <div class="field" style="max-width:360px"><label>"Name"</label><input class="input" required prop:value=move || gname.get() on:input=move |e| gname.set(event_target_value(&e))/></div>
+                                        <div class="field"><label>"Devices where all of these hold"</label><ConditionBuilder rows=gconds schema=ut.schema.clone()/></div>
+                                        <div class="row"><button class="btn primary right" type="submit"><Icon name="plus"/>"Add group"</button></div>
                                     </form>
                                 </Show>
                                 {if v.groups.is_empty() { view! { <Empty title="No groups"/> }.into_any() } else { view! {
@@ -457,7 +459,7 @@ pub fn NewJobPage() -> impl IntoView {
     let canary = RwSignal::new(String::from("5"));
     let soak = RwSignal::new(String::from("3600"));
     let rules = RwSignal::new(String::from("a10/100"));
-    let params = RwSignal::new(String::from("{}"));
+    let values = RwSignal::new(Vec::<EditRow>::new());
     let toast = toaster();
     let nav = use_navigate();
     let submit = move |ev: leptos::ev::SubmitEvent| {
@@ -483,11 +485,24 @@ pub fn NewJobPage() -> impl IntoView {
                 serde_json::json!({"cap": {"kind": "percent", "value": 100}, "soak_secs": 0}),
             );
         }
-        let p: serde_json::Value =
-            serde_json::from_str(&params.get_untracked()).unwrap_or(serde_json::json!({}));
+        let p = if k == "config" {
+            let Some(Ok(Some(d))) = detail.get_untracked() else {
+                toast.error("Unit type not loaded yet");
+                return;
+            };
+            match build_values(&values.get_untracked(), &d.unit_type.schema) {
+                Ok(v) => serde_json::to_value(v).unwrap_or_default(),
+                Err(e) => {
+                    toast.error(e);
+                    return;
+                }
+            }
+        } else {
+            serde_json::json!({})
+        };
         let input = serde_json::json!({
             "name": name.get_untracked(), "description": "", "group_id": g, "kind": k, "class": null,
-            "file_id": file.get_untracked(), "params": if k == "config" { p } else { serde_json::json!({}) },
+            "file_id": file.get_untracked(), "params": p,
             "stop_rules": rules.get_untracked(), "unconfirmed_timeout_secs": 3600, "depends_on": null,
             "repeat_count": null, "repeat_interval_secs": null, "stages": stages,
         });
@@ -528,7 +543,9 @@ pub fn NewJobPage() -> impl IntoView {
                 </div>
             })}</Transition>
             <Show when=move || kind.get() == "config">
-                <div class="field"><label>"Values (JSON: path → {t, v})"</label><textarea class="input" prop:value=move || params.get() on:input=move |e| params.set(event_target_value(&e))></textarea></div>
+                <div class="field"><label>"Values to set"</label>
+                    <Transition>{move || detail.get().and_then(Result::ok).flatten().map(|d| view! { <ValuesEditor rows=values schema=d.unit_type.schema.clone()/> })}</Transition>
+                    <span class="help">"Checked against the unit type: the parameter must exist, be writable, and the value must match its type."</span></div>
             </Show>
             <div class="form-grid">
                 <div class="field"><label>"Canary stage (% of group)"</label><input class="input" type="number" min="0" max="99" prop:value=move || canary.get() on:input=move |e| canary.set(event_target_value(&e))/>

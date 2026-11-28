@@ -1,0 +1,27 @@
+# ferroacs config for scripts/interop.sh (fresh database, port 18091).
+listen = "127.0.0.1:18091"
+public_url = "http://127.0.0.1:18091"
+database_url = "postgres://ferroacs:ferroacs@localhost:5433/ferroacs_interop"
+secret_key = "interop-secret-key-0123456789"
+workers = true
+ui_site_root = "target/site"
+
+[cwmp]
+auth = "digest"
+username = "acs"
+password = "acs-interop"
+
+[provisioning]
+registration = "discovery"
+
+[stun]
+enabled = false
+listen = "127.0.0.1:13479"
+
+[syslog]
+enabled = false
+listen = "127.0.0.1:15515"
+
+[usp]
+endpoint_id = "proto::ferroacs"
+websocket = true
