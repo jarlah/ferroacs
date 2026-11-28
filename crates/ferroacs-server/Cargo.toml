@@ -11,7 +11,14 @@ rust-version.workspace = true
 name = "ferroacs-server"
 path = "src/main.rs"
 
+[features]
+default = ["ui"]
+ui = ["dep:ferroacs-ui", "dep:leptos", "dep:leptos_axum"]
+
 [dependencies]
+ferroacs-ui = { workspace = true, features = ["ssr"], optional = true }
+leptos = { version = "0.8", features = ["ssr"], optional = true }
+leptos_axum = { version = "0.8", optional = true }
 ferroacs-model.workspace = true
 ferroacs-cwmp.workspace = true
 ferroacs-usp.workspace = true

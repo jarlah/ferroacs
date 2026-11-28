@@ -53,6 +53,8 @@
           jq
           dart-sass
           binaryen
+          # Must match the wasm-bindgen crate version in Cargo.lock (pinned in ferroacs-ui).
+          wasm-bindgen-cli_0_2_130
         ];
 
         shellHook = ''

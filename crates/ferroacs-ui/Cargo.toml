@@ -1,0 +1,34 @@
+[package]
+name = "ferroacs-ui"
+description = "ferroacs web UI (Leptos: SSR + hydration + server functions)"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen"]
+ssr = ["leptos/ssr", "leptos_meta/ssr", "leptos_router/ssr", "dep:leptos_axum", "dep:ferroacs-storage", "dep:sqlx", "dep:axum"]
+
+[dependencies]
+ferroacs-model.workspace = true
+leptos = { version = "0.8" }
+leptos_router = { version = "0.8" }
+leptos_meta = { version = "0.8" }
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+console_error_panic_hook = { version = "0.1", optional = true }
+wasm-bindgen = { version = "=0.2.130", optional = true }
+leptos_axum = { version = "0.8", optional = true }
+ferroacs-storage = { workspace = true, optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["postgres"], optional = true }
+axum = { version = "0.8", optional = true }
+
+[lints]
+workspace = true

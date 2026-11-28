@@ -20,6 +20,9 @@ pub struct Inner {
     pub http: reqwest::Client,
     /// The STUN socket, once bound; UDP connection requests are sent from it (cr.rs).
     pub stun_socket: std::sync::OnceLock<Arc<tokio::net::UdpSocket>>,
+    /// Leptos options for the UI.
+    #[cfg(feature = "ui")]
+    pub leptos: leptos::config::LeptosOptions,
     /// USP MTP hub (node-local WebSockets, MQTT client).
     pub usp: crate::usp::Hub,
     /// Bound syslog address (tests use port 0).
@@ -49,7 +52,20 @@ impl AppState {
             stun_socket: std::sync::OnceLock::new(),
             syslog_addr: std::sync::OnceLock::new(),
             usp: crate::usp::Hub::new(&config.usp.endpoint_id),
+            #[cfg(feature = "ui")]
+            leptos: leptos::config::LeptosOptions::builder()
+                .output_name("ferroacs")
+                .site_root(config.ui_site_root.clone())
+                .site_pkg_dir("pkg")
+                .build(),
             config,
         }))
+    }
+}
+
+#[cfg(feature = "ui")]
+impl axum::extract::FromRef<AppState> for leptos::config::LeptosOptions {
+    fn from_ref(s: &AppState) -> Self {
+        s.leptos.clone()
     }
 }

@@ -40,6 +40,7 @@ ferroacs-sim = { path = "crates/ferroacs-sim" }
 ferroacs-jobs = { path = "crates/ferroacs-jobs" }
 ferroacs-rules = { path = "crates/ferroacs-rules" }
 ferroacs-cli = { path = "crates/ferroacs-cli" }
+ferroacs-ui = { path = "crates/ferroacs-ui" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -56,3 +57,24 @@ opt-level = 1
 [profile.release]
 lto = "thin"
 codegen-units = 4
+
+[[workspace.metadata.leptos]]
+name = "ferroacs"
+bin-package = "ferroacs-server"
+lib-package = "ferroacs-ui"
+site-root = "target/site"
+site-pkg-dir = "pkg"
+style-file = "crates/ferroacs-ui/style/main.scss"
+assets-dir = "crates/ferroacs-ui/public"
+site-addr = "127.0.0.1:8080"
+reload-port = 3001
+bin-features = ["ui"]
+lib-features = ["hydrate"]
+lib-default-features = false
+lib-profile-release = "wasm-release"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1

@@ -15,6 +15,8 @@ pub mod rules;
 pub mod stun;
 pub mod syslog;
 pub mod triggers;
+#[cfg(feature = "ui")]
+pub mod ui;
 pub mod usp;
 
 use std::net::SocketAddr;
@@ -28,7 +30,7 @@ pub use config::Config;
 /// Builds the HTTP router.
 pub fn router(state: AppState) -> Router {
     let limit = state.config.cwmp.max_body_bytes;
-    Router::new()
+    let r: Router<AppState> = Router::new()
         .nest("/api/v1", api::router())
         .route("/cwmp", post(cwmp::handle))
         .route("/tr069", post(cwmp::handle))
@@ -36,8 +38,10 @@ pub fn router(state: AppState) -> Router {
         .route("/usp", get(usp::ws::handler))
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
-        .layer(axum::extract::DefaultBodyLimit::max(limit))
-        .with_state(state)
+        .layer(axum::extract::DefaultBodyLimit::max(limit));
+    #[cfg(feature = "ui")]
+    let r = ui::mount(r, &state);
+    r.with_state(state)
 }
 
 /// Serves a prepared state (integration tests keep a handle to it).

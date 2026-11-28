@@ -170,6 +170,8 @@ pub struct Config {
     pub workers: bool,
     pub smtp: Option<SmtpConfig>,
     pub usp: UspConfig,
+    /// Directory with the compiled UI (`cargo leptos build` output).
+    pub ui_site_root: String,
     /// Where syslog messages are spooled while the database is unavailable (S-03).
     pub spool_dir: std::path::PathBuf,
 }
@@ -196,6 +198,7 @@ impl Default for Config {
             workers: true,
             smtp: None,
             usp: UspConfig::default(),
+            ui_site_root: "target/site".into(),
             spool_dir: std::path::PathBuf::from("spool"),
         }
     }
