@@ -871,7 +871,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "ferroacs-cli"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "ferroacs-cwmp"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "ferroacs-model",
  "proptest",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "ferroacs-jobs"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "ferroacs-model",
  "ferroacs-storage",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "ferroacs-model"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "hex",
  "proptest",
@@ -925,7 +925,7 @@ dependencies = [
 
 [[package]]
 name = "ferroacs-rules"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "ferroacs-model",
  "proptest",
@@ -935,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "ferroacs-server"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -987,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "ferroacs-sim"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1018,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "ferroacs-storage"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "ferroacs-model",
  "hex",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "ferroacs-ui"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "argon2",
  "axum",
@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "ferroacs-usp"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "ferroacs-model",
  "proptest",
