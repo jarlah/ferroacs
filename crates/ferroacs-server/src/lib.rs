@@ -10,7 +10,9 @@ pub mod cwmp;
 pub mod files;
 pub mod health;
 pub mod mail;
+pub mod maintenance;
 pub mod memo;
+pub mod metrics;
 pub mod provisioning;
 pub mod rules;
 pub mod stun;
@@ -39,6 +41,8 @@ pub fn router(state: AppState) -> Router {
         .route("/usp", get(usp::ws::handler))
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
+        .route("/metrics", get(metrics::handler))
+        .layer(axum::middleware::from_fn(metrics::track))
         .layer(axum::extract::DefaultBodyLimit::max(limit));
     #[cfg(feature = "ui")]
     let r = ui::mount(r, &state);
@@ -133,6 +137,7 @@ pub fn spawn_workers(state: &AppState) {
     }
     tokio::spawn(cr::worker(state.clone()));
     tokio::spawn(triggers::worker(state.clone()));
+    tokio::spawn(maintenance::worker(state.clone()));
     tokio::spawn(ferroacs_jobs::run(
         state.pool.clone(),
         state.node_id.clone(),

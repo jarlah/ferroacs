@@ -562,6 +562,7 @@ pub async fn finalize(
     .await?;
     events::param_samples(&mut *tx, now, id, p.bundle.unit_type_id, &f.samples).await?;
     tx.commit().await?;
+    crate::metrics::session(protocol, &f.outcome, duration, u32::from(f.rpcs));
     Ok(())
 }
 

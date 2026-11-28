@@ -13,6 +13,7 @@ pub mod groups;
 pub mod jobs;
 pub mod jobs_admin;
 pub mod leases;
+pub mod maintenance;
 pub mod nodes;
 pub mod profiles;
 pub mod reports;

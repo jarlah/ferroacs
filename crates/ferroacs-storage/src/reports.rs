@@ -121,3 +121,33 @@ pub async fn param_hourly(
     .fetch_all(pool)
     .await?)
 }
+
+/// Cluster-wide gauges for `/metrics`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FleetGauges {
+    pub devices: i64,
+    pub active_24h: i64,
+    pub cwmp_sessions: i64,
+    pub cr_queue: i64,
+    pub jobs_running: i64,
+}
+
+pub async fn fleet_gauges(pool: &PgPool) -> StorageResult<FleetGauges> {
+    let r = sqlx::query!(
+        r#"SELECT
+             (SELECT count(*) FROM devices) AS "devices!",
+             (SELECT count(*) FROM devices WHERE last_inform_at > now() - interval '24 hours') AS "active!",
+             (SELECT count(*) FROM cwmp_sessions WHERE expires_at > now()) AS "sessions!",
+             (SELECT count(*) FROM cr_queue) AS "cr!",
+             (SELECT count(*) FROM jobs WHERE status = 'started') AS "jobs!""#
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(FleetGauges {
+        devices: r.devices,
+        active_24h: r.active,
+        cwmp_sessions: r.sessions,
+        cr_queue: r.cr,
+        jobs_running: r.jobs,
+    })
+}

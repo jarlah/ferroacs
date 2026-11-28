@@ -256,6 +256,7 @@ pub async fn drain_queue(state: &AppState) -> anyhow::Result<usize> {
 
 async fn process(state: &AppState, item: &cr_queue::Item) -> anyhow::Result<()> {
     let r = kick(state, &item.device_id).await?;
+    crate::metrics::connection_request(r.ok);
     let now = time::OffsetDateTime::now_utc();
     let finish = |status, reason: Option<String>| async move {
         if let Some(job) = item.job_id {

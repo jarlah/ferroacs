@@ -40,6 +40,8 @@ impl AppState {
     pub fn new(pool: PgPool, config: Config, node_id: String) -> Self {
         // TLS for outgoing HTTPS (webhooks, https connection-request URLs); idempotent.
         let _ = rustls::crypto::ring::default_provider().install_default();
+        // Metrics recorder before anything records (idempotent, process-wide).
+        crate::metrics::install();
         Self(Arc::new(Inner {
             pool,
             node_id,

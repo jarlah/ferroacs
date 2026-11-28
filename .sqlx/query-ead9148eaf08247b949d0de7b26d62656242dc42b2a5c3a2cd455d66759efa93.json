@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO device_counts (time, unit_type_id, profile_id, software_version, devices, active_24h)\n         SELECT $1, unit_type_id, profile_id, coalesce(software_version, ''), count(*),\n                count(*) FILTER (WHERE last_inform_at > now() - interval '24 hours')\n         FROM devices GROUP BY unit_type_id, profile_id, coalesce(software_version, '')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ead9148eaf08247b949d0de7b26d62656242dc42b2a5c3a2cd455d66759efa93"
+}

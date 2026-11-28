@@ -117,6 +117,18 @@ For **scale-out**, run several nodes with the same `secret_key` behind an L4/L7 
 Background work (job scheduler, connection-request queue, triggers) is coordinated through
 Postgres leases and `SKIP LOCKED`, so no coordinator is needed.
 
+## Monitoring
+
+- `GET /healthz` (process up) and `GET /readyz` (database reachable) for load balancers.
+- `GET /metrics`: Prometheus text format. HTTP requests and latency per route, provisioning
+  sessions by protocol and outcome with a duration histogram, RPC counts, connection request
+  results, and cluster-wide gauges read from the database (devices, active in 24 h, open CWMP
+  sessions, connection request queue, running jobs, pool usage). Set `metrics_token = "..."` in
+  the config to require `Authorization: Bearer <token>`.
+- A maintenance worker (one node at a time) snapshots device and group counts hourly for the
+  reports and, on TimescaleDB without the TSL edition, enforces the same retention periods the
+  TSL policies would (`drop_chunks`).
+
 ## Development
 
 All tools are pinned in the Nix flake (Rust toolchain, sqlx-cli, PostgreSQL 17 + TimescaleDB,

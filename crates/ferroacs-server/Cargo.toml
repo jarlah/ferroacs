@@ -24,6 +24,8 @@ ferroacs-model.workspace = true
 ferroacs-cwmp.workspace = true
 ferroacs-usp.workspace = true
 rumqttc = { version = "0.25", default-features = false }
+metrics = "0.24"
+metrics-exporter-prometheus = { version = "0.17", default-features = false }
 prost = "0.14"
 futures-util = "0.3"
 ferroacs-storage.workspace = true

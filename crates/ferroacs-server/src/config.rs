@@ -174,6 +174,8 @@ pub struct Config {
     pub ui_site_root: String,
     /// Where syslog messages are spooled while the database is unavailable (S-03).
     pub spool_dir: std::path::PathBuf,
+    /// Bearer token required for `GET /metrics` (open when unset).
+    pub metrics_token: Option<String>,
 }
 
 impl Default for Config {
@@ -200,6 +202,7 @@ impl Default for Config {
             usp: UspConfig::default(),
             ui_site_root: "target/site".into(),
             spool_dir: std::path::PathBuf::from("spool"),
+            metrics_token: None,
         }
     }
 }
