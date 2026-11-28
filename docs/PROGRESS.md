@@ -53,11 +53,10 @@ Done since the UI milestone (2026-11-28): cargo-deny (`just check` green), USP g
 session-table hot path, migration 0006), UI editors/titles/sidebar, e2e_admin, parity walk
 (2 rows ⬜: D-04 generate, J-18 delete old jobs), Docker compose + `just run`.
 
-1. Interop suite (`just interop`, scripts/interop.sh; obuspa + SimulaTR69 built from flake.nix):
-   SimulaTR69 registers (digest), is read, accepts SPV after a connection request. It found a
-   real bug, now fixed: values accepted by SPV/USP Set were not merged into the stored tree.
-   Next: run the suite to the end (just fixed `wait_for` to re-evaluate its condition), then
-   the reboot step and the obuspa (USP over WebSocket) part, which has not run yet.
+1. DONE 2026-11-28: interop suite passes (`just interop`): SimulaTR69 (CWMP: discovery with
+   digest auth, read, SPV after connection request, reboot confirmed by BOOT) and OB-USP-Agent
+   (USP over WebSocket: onboarding, discovery, Set). It found the stored-tree bug (fixed).
+   Not yet covered: obuspa over MQTT, firmware download with either client.
 2. MQTT over TLS (rumqttc TLS feature disabled for cargo-deny; needs a current rustls).
 3. Partial parity rows (🟡): conversation log (P-21), remaining quirks (P-20), unit type
    import (D-13), J-18 old-job cleanup, D-04 generate; tests for SD-08/SD-19 status 1, J-12

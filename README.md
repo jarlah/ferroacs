@@ -140,6 +140,7 @@ just run           # build + run server and UI on http://127.0.0.1:8081 (admin /
 just seed 50       # in another terminal: 50 simulated TR-069 devices against it
 just dev           # like `run`, but rebuilds on every change
 just dev-reset     # wipe the dev database (`ferroacs_dev`, separate from the test database)
+just interop       # SimulaTR69 (CWMP) + BBF OB-USP-Agent (USP) against a real server
 just db-up         # project-local Postgres on port 5433 (data in .pgdata/)
 just check         # fmt, clippy -D warnings, tests, sqlx prepare --check, cargo deny
 cargo nextest run --workspace
