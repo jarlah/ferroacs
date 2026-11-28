@@ -3,10 +3,9 @@
 use std::collections::BTreeMap;
 
 use ferroacs_model::ids::{DeviceId, FileId, GroupId, JobId, JobName, UnitTypeId};
-use ferroacs_model::job::{DeviceJobStatus, JobCounters, JobKind, JobStatus, Stage, StopRules};
+use ferroacs_model::job::{DeviceJobStatus, JobCounters, JobStatus, Stage};
 use ferroacs_model::param::{ParameterPath, TypedValue};
 use ferroacs_model::window::ActionClass;
-use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
@@ -15,75 +14,9 @@ use crate::error::{StorageError, StorageResult, parse};
 
 pub type Values = BTreeMap<ParameterPath, TypedValue>;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Job {
-    pub id: JobId,
-    pub unit_type_id: UnitTypeId,
-    pub group_id: GroupId,
-    pub name: JobName,
-    pub description: String,
-    pub kind: JobKind,
-    pub class: ActionClass,
-    pub status: JobStatus,
-    pub file_id: Option<FileId>,
-    pub params: Values,
-    pub stop_rules: StopRules,
-    pub unconfirmed_timeout_secs: u32,
-    pub depends_on: Option<JobId>,
-    pub repeat_count: Option<u32>,
-    pub repeat_interval_secs: Option<u32>,
-    pub stages: Vec<Stage>,
-    pub current_stage: u32,
-    pub stage_filled_at: Option<OffsetDateTime>,
-    pub stage_limit: Option<i64>,
-    pub started_count: i64,
-    pub counters: JobCounters,
-    pub paused_reason: Option<String>,
-    pub created_at: OffsetDateTime,
-    pub started_at: Option<OffsetDateTime>,
-    pub completed_at: Option<OffsetDateTime>,
-}
+pub use ferroacs_model::api::Job;
 
-/// Operator input for creating or editing a job.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct JobInput {
-    pub name: JobName,
-    pub description: String,
-    pub group_id: GroupId,
-    pub kind: JobKind,
-    /// Defaults to the kind's class.
-    pub class: Option<ActionClass>,
-    pub file_id: Option<FileId>,
-    pub params: Values,
-    pub stop_rules: StopRules,
-    pub unconfirmed_timeout_secs: u32,
-    pub depends_on: Option<JobId>,
-    pub repeat_count: Option<u32>,
-    pub repeat_interval_secs: Option<u32>,
-    pub stages: Vec<Stage>,
-}
-
-impl JobInput {
-    /// Cross-field validation that types alone cannot express.
-    pub fn validate(&self) -> Result<(), String> {
-        if self.kind.requires_file() && self.file_id.is_none() {
-            return Err(format!("{} jobs need a file", self.kind.as_str()));
-        }
-        if self.kind != JobKind::Config && !self.params.is_empty() {
-            return Err("only config jobs take parameters".into());
-        }
-        if self.kind == JobKind::Config && self.params.is_empty() {
-            return Err("config jobs need at least one parameter".into());
-        }
-        if self.repeat_count.is_some() != self.repeat_interval_secs.is_some() {
-            return Err("repeat count and interval go together".into());
-        }
-        if self.unconfirmed_timeout_secs < 60 {
-            return Err("unconfirmed timeout must be at least 60 seconds".into());
-        }
-        Ok(())
-    }
-}
+pub use ferroacs_model::api::JobInput;
 
 struct Row {
     id: JobId,
@@ -341,16 +274,7 @@ pub async fn delete(pool: &PgPool, id: JobId) -> StorageResult<()> {
     Ok(())
 }
 
-/// A device's run of a job.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct JobDevice {
-    pub device_id: DeviceId,
-    pub status: DeviceJobStatus,
-    pub runs: i32,
-    pub reason: Option<String>,
-    pub started_at: OffsetDateTime,
-    pub finished_at: Option<OffsetDateTime>,
-}
+pub use ferroacs_model::api::JobDevice;
 
 pub async fn devices(
     pool: &PgPool,

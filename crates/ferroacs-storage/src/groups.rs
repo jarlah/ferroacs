@@ -4,32 +4,14 @@
 
 use ferroacs_model::group::GroupFilter;
 use ferroacs_model::ids::{GroupId, GroupName, ProfileId, UnitTypeId};
-use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::error::{StorageError, StorageResult};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Group {
-    pub id: GroupId,
-    pub unit_type_id: UnitTypeId,
-    pub name: GroupName,
-    pub description: String,
-    pub parent_id: Option<GroupId>,
-    pub profile_id: Option<ProfileId>,
-    pub filter: GroupFilter,
-    pub effective_filter: GroupFilter,
-}
+pub use ferroacs_model::api::Group;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GroupInput {
-    pub name: GroupName,
-    pub description: String,
-    pub parent_id: Option<GroupId>,
-    pub profile_id: Option<ProfileId>,
-    pub filter: GroupFilter,
-}
+pub use ferroacs_model::api::GroupInput;
 
 struct Row {
     id: GroupId,

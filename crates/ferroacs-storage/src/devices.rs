@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use ferroacs_model::device::{FileKind, FileRef, PendingAction, Protocol, ProvisioningMode};
 use ferroacs_model::group::GroupFilter;
 use ferroacs_model::ids::{
-    DeviceId, FileId, GroupId, JobId, Oui, ParameterKey, ProductClass, ProfileId, SerialNumber,
-    SoftwareVersion, UnitTypeId,
+    DeviceId, FileId, Oui, ParameterKey, ProductClass, ProfileId, SerialNumber, SoftwareVersion,
+    UnitTypeId,
 };
-use ferroacs_model::job::{CurrentJob, JobHistory, JobKind, JobStatus, Repeat, Stage, StopRules};
+use ferroacs_model::job::{CurrentJob, JobHistory};
 use ferroacs_model::param::{ParameterPath, ParameterTree, TypedValue};
-use ferroacs_model::window::{ActionClass, ServiceWindowPolicy};
+use ferroacs_model::window::ServiceWindowPolicy;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -20,40 +20,7 @@ use crate::error::{StorageError, StorageResult, parse};
 
 pub type Values = BTreeMap<ParameterPath, TypedValue>;
 
-/// A job in status STARTED for the device's unit type, as needed by job selection.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ActiveJob {
-    pub id: JobId,
-    pub kind: JobKind,
-    pub class: ActionClass,
-    pub status: JobStatus,
-    pub group_id: GroupId,
-    pub filter: GroupFilter,
-    pub depends_on: Option<JobId>,
-    pub repeat_count: Option<u32>,
-    pub repeat_interval_secs: Option<u32>,
-    pub stages: Vec<Stage>,
-    pub current_stage: u32,
-    pub params: Values,
-    pub file: Option<FileRef>,
-    pub stop_rules: String,
-}
-
-impl ActiveJob {
-    pub fn repeat(&self) -> Option<Repeat> {
-        match (self.repeat_count, self.repeat_interval_secs) {
-            (Some(count), Some(interval_secs)) if count > 0 => Some(Repeat {
-                count,
-                interval_secs,
-            }),
-            _ => None,
-        }
-    }
-
-    pub fn stop_rules(&self) -> StopRules {
-        self.stop_rules.parse().unwrap_or_default()
-    }
-}
+pub use ferroacs_model::api::ActiveJob;
 
 /// Everything a session needs, loaded in one query. The device parameter tree is loaded
 /// separately ([`load_params`]) and only when needed; the unit type schema is fetched through
@@ -266,20 +233,7 @@ pub async fn load_params(pool: &PgPool, id: &DeviceId) -> StorageResult<Paramete
     Ok(row.0)
 }
 
-/// A device to create (pre-provisioning via API, or auto-registration).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NewDevice {
-    pub device_id: DeviceId,
-    pub protocol: Protocol,
-    pub unit_type_id: UnitTypeId,
-    pub profile_id: ProfileId,
-    pub oui: Option<Oui>,
-    pub product_class: Option<ProductClass>,
-    pub serial: Option<SerialNumber>,
-    /// Connection-request credentials the ACS will set on the device (SD-29).
-    pub cr_username: Option<String>,
-    pub cr_password: Option<String>,
-}
+pub use ferroacs_model::api::NewDevice;
 
 pub async fn create(pool: &PgPool, d: &NewDevice) -> StorageResult<()> {
     sqlx::query!(
@@ -409,19 +363,7 @@ pub async fn end_session(
     Ok(())
 }
 
-/// Device summary for lists and the UI.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DeviceSummary {
-    pub device_id: DeviceId,
-    pub protocol: Protocol,
-    pub unit_type_id: UnitTypeId,
-    pub profile_id: ProfileId,
-    pub serial: Option<String>,
-    pub software_version: Option<String>,
-    pub ip: Option<String>,
-    pub last_inform_at: Option<OffsetDateTime>,
-    pub next_inform_due: Option<OffsetDateTime>,
-}
+pub use ferroacs_model::api::DeviceSummary;
 
 struct SummaryRow {
     device_id: DeviceId,
@@ -778,23 +720,7 @@ pub async fn prune_objects(pool: &PgPool, id: &DeviceId, objects: &[String]) -> 
     Ok(())
 }
 
-/// Full device view for the API/UI.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Detail {
-    pub summary: DeviceSummary,
-    pub params: ParameterTree,
-    pub overrides: Values,
-    pub mode: ProvisioningMode,
-    pub pending_action: Option<PendingAction>,
-    pub current_job: Option<CurrentJob>,
-    pub job_history: JobHistory,
-    pub comment: String,
-    pub inspection_message: Option<String>,
-    pub first_seen_at: Option<OffsetDateTime>,
-    pub periodic_interval: Option<i32>,
-    pub connection_request_url: Option<String>,
-    pub udp_connection_request_address: Option<String>,
-}
+pub use ferroacs_model::api::Detail;
 
 pub async fn detail(pool: &PgPool, id: &DeviceId) -> StorageResult<Detail> {
     let r = sqlx::query!(

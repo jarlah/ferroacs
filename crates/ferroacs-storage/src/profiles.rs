@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use ferroacs_model::ids::{FileId, ProfileId, ProfileName, UnitTypeId};
 use ferroacs_model::param::{ParameterPath, TypedValue};
 use ferroacs_model::window::ServiceWindowPolicy;
-use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use sqlx::types::Json;
 
@@ -13,16 +12,7 @@ use crate::error::{StorageError, StorageResult};
 
 pub type Values = BTreeMap<ParameterPath, TypedValue>;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Profile {
-    pub id: ProfileId,
-    pub unit_type_id: UnitTypeId,
-    pub name: ProfileName,
-    pub params: Values,
-    pub service_window: ServiceWindowPolicy,
-    pub firmware_file_id: Option<FileId>,
-    pub rules: String,
-}
+pub use ferroacs_model::api::Profile;
 
 struct Row {
     id: ProfileId,

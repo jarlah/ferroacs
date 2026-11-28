@@ -3,8 +3,7 @@
 use ferroacs_model::ids::{
     DeviceId, GroupId, HeartbeatId, Name, SyslogEventId, TriggerId, UnitTypeId,
 };
-use ferroacs_model::syslog_expr::SyslogExpr;
-use ferroacs_model::trigger::{NotifyType, StorePolicy, Thresholds, TriggerAction, TriggerKind};
+use ferroacs_model::trigger::{Thresholds, TriggerAction};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use sqlx::types::Json;
@@ -154,18 +153,7 @@ pub struct SearchFilter {
     pub limit: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Row {
-    pub time: OffsetDateTime,
-    pub device_id: Option<String>,
-    pub ip: String,
-    pub facility: i16,
-    pub severity: i16,
-    pub hostname: String,
-    pub tag: String,
-    pub message: String,
-    pub event_no: Option<i32>,
-}
+pub use ferroacs_model::api::Row;
 
 pub async fn search(pool: &PgPool, f: &SearchFilter) -> StorageResult<Vec<Row>> {
     let contains = f.contains.as_ref().map(|c| {
@@ -216,29 +204,9 @@ pub async fn delete_old_for_events(pool: &PgPool, now: OffsetDateTime) -> Storag
 
 // ---- syslog event definitions -----------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SyslogEvent {
-    pub id: SyslogEventId,
-    pub unit_type_id: UnitTypeId,
-    pub event_no: i32,
-    pub name: Name,
-    pub description: String,
-    pub group_id: Option<GroupId>,
-    pub expression: SyslogExpr,
-    pub store_policy: StorePolicy,
-    pub delete_limit: Option<i32>,
-}
+pub use ferroacs_model::api::SyslogEvent;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SyslogEventInput {
-    pub event_no: i32,
-    pub name: Name,
-    pub description: String,
-    pub group_id: Option<GroupId>,
-    pub expression: SyslogExpr,
-    pub store_policy: StorePolicy,
-    pub delete_limit: Option<i32>,
-}
+pub use ferroacs_model::api::SyslogEventInput;
 
 pub async fn events(pool: &PgPool, unit_types: &[i64]) -> StorageResult<Vec<SyslogEvent>> {
     sqlx::query!(
@@ -327,23 +295,9 @@ pub async fn delete_event(pool: &PgPool, id: SyslogEventId) -> StorageResult<()>
 
 // ---- heartbeats ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Heartbeat {
-    pub id: HeartbeatId,
-    pub unit_type_id: UnitTypeId,
-    pub name: Name,
-    pub group_id: GroupId,
-    pub expression: SyslogExpr,
-    pub timeout_hours: i32,
-}
+pub use ferroacs_model::api::Heartbeat;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HeartbeatInput {
-    pub name: Name,
-    pub group_id: GroupId,
-    pub expression: SyslogExpr,
-    pub timeout_hours: i32,
-}
+pub use ferroacs_model::api::HeartbeatInput;
 
 pub async fn heartbeats(
     pool: &PgPool,
@@ -436,40 +390,9 @@ pub async fn missing_heartbeats(
 
 // ---- triggers -----------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Trigger {
-    pub id: TriggerId,
-    pub unit_type_id: UnitTypeId,
-    pub name: Name,
-    pub description: String,
-    pub kind: TriggerKind,
-    pub notify: NotifyType,
-    pub active: bool,
-    pub group_id: Option<GroupId>,
-    pub parent_id: Option<TriggerId>,
-    pub syslog_event_id: Option<SyslogEventId>,
-    pub eval_period_minutes: i32,
-    pub notify_interval_hours: Option<i32>,
-    pub thresholds: Thresholds,
-    pub actions: Vec<TriggerAction>,
-    pub last_notified_at: Option<OffsetDateTime>,
-}
+pub use ferroacs_model::api::Trigger;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TriggerInput {
-    pub name: Name,
-    pub description: String,
-    pub kind: TriggerKind,
-    pub notify: NotifyType,
-    pub active: bool,
-    pub group_id: Option<GroupId>,
-    pub parent_id: Option<TriggerId>,
-    pub syslog_event_id: Option<SyslogEventId>,
-    pub eval_period_minutes: i32,
-    pub notify_interval_hours: Option<i32>,
-    pub thresholds: Thresholds,
-    pub actions: Vec<TriggerAction>,
-}
+pub use ferroacs_model::api::TriggerInput;
 
 fn opt_u32(v: Option<u32>) -> Option<i32> {
     v.and_then(|v| i32::try_from(v).ok())
@@ -627,18 +550,7 @@ pub async fn consume_trigger_events(
     .rows_affected())
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Release {
-    pub id: i64,
-    pub trigger_id: TriggerId,
-    pub no_events: i32,
-    pub no_events_per_device: i32,
-    pub no_devices: i32,
-    pub first_event_at: OffsetDateTime,
-    pub released_at: OffsetDateTime,
-    pub notified_at: Option<OffsetDateTime>,
-    pub action_results: serde_json::Value,
-}
+pub use ferroacs_model::api::Release;
 
 pub async fn insert_release(
     pool: &PgPool,

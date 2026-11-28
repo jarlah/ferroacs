@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use ferroacs_model::device::{Protocol, Quirk, Quirks};
-use ferroacs_model::ids::{SoftwareVersion, UnitTypeId, UnitTypeName};
+use ferroacs_model::ids::{UnitTypeId, UnitTypeName};
 use ferroacs_model::param::ParameterPath;
 use ferroacs_model::schema::{ParamDef, Schema};
 use serde::{Deserialize, Serialize};
@@ -12,27 +12,7 @@ use sqlx::types::Json;
 
 use crate::error::{StorageError, StorageResult, parse};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct UnitType {
-    pub id: UnitTypeId,
-    pub name: UnitTypeName,
-    pub vendor: String,
-    pub description: String,
-    pub protocol: Protocol,
-    pub schema: Schema,
-    pub quirks: Quirks,
-    pub version_quirks: BTreeMap<String, Quirks>,
-}
-
-impl UnitType {
-    /// Quirks for a software version: a version-specific entry replaces the unit type's
-    /// (FreeACS `quirks.<unittype>.<version>` semantics).
-    pub fn quirks_for(&self, version: Option<&SoftwareVersion>) -> &Quirks {
-        version
-            .and_then(|v| self.version_quirks.get(v.as_str()))
-            .unwrap_or(&self.quirks)
-    }
-}
+pub use ferroacs_model::api::UnitType;
 
 /// New unit type.
 #[derive(Debug, Clone, Serialize, Deserialize)]

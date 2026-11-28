@@ -10,6 +10,7 @@ pub mod window;
 
 pub use ids::*;
 pub use param::*;
+pub mod api;
 pub mod device;
 pub mod group;
 pub mod job;

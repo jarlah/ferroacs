@@ -1,0 +1,464 @@
+//! Plain data types shared by storage, the REST API, the CLI and the (wasm) UI. Changing one
+//! of these breaks every consumer at compile time.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+use crate::device::{FileKind, FileRef, PendingAction, Protocol, ProvisioningMode, Quirks};
+use crate::group::GroupFilter;
+use crate::ids::{
+    DeviceId, FileId, FileName, GroupId, GroupName, HeartbeatId, JobId, JobName, Name, Oui,
+    ProductClass, ProfileId, ProfileName, SerialNumber, SoftwareVersion, SyslogEventId, TriggerId,
+    UnitTypeId, UnitTypeName, UserId, Username,
+};
+use crate::job::{
+    CurrentJob, DeviceJobStatus, JobCounters, JobHistory, JobKind, JobStatus, Repeat, Stage,
+    StopRules,
+};
+use crate::param::{ParameterPath, ParameterTree, TypedValue};
+use crate::schema::Schema;
+use crate::syslog_expr::SyslogExpr;
+use crate::trigger::{NotifyType, StorePolicy, Thresholds, TriggerAction, TriggerKind};
+use crate::window::{ActionClass, ServiceWindowPolicy};
+
+/// Desired values: path → typed value.
+pub type Values = BTreeMap<ParameterPath, TypedValue>;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnitType {
+    pub id: UnitTypeId,
+    pub name: UnitTypeName,
+    pub vendor: String,
+    pub description: String,
+    pub protocol: Protocol,
+    pub schema: Schema,
+    pub quirks: Quirks,
+    pub version_quirks: BTreeMap<String, Quirks>,
+}
+
+impl UnitType {
+    /// Quirks for a software version: a version-specific entry replaces the unit type's
+    /// (FreeACS `quirks.<unittype>.<version>` semantics).
+    pub fn quirks_for(&self, version: Option<&SoftwareVersion>) -> &Quirks {
+        version
+            .and_then(|v| self.version_quirks.get(v.as_str()))
+            .unwrap_or(&self.quirks)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: ProfileId,
+    pub unit_type_id: UnitTypeId,
+    pub name: ProfileName,
+    pub params: Values,
+    pub service_window: ServiceWindowPolicy,
+    pub firmware_file_id: Option<FileId>,
+    pub rules: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: GroupId,
+    pub unit_type_id: UnitTypeId,
+    pub name: GroupName,
+    pub description: String,
+    pub parent_id: Option<GroupId>,
+    pub profile_id: Option<ProfileId>,
+    pub filter: GroupFilter,
+    pub effective_filter: GroupFilter,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroupInput {
+    pub name: GroupName,
+    pub description: String,
+    pub parent_id: Option<GroupId>,
+    pub profile_id: Option<ProfileId>,
+    pub filter: GroupFilter,
+}
+
+/// A job in status STARTED for the device's unit type, as needed by job selection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActiveJob {
+    pub id: JobId,
+    pub kind: JobKind,
+    pub class: ActionClass,
+    pub status: JobStatus,
+    pub group_id: GroupId,
+    pub filter: GroupFilter,
+    pub depends_on: Option<JobId>,
+    pub repeat_count: Option<u32>,
+    pub repeat_interval_secs: Option<u32>,
+    pub stages: Vec<Stage>,
+    pub current_stage: u32,
+    pub params: Values,
+    pub file: Option<FileRef>,
+    pub stop_rules: String,
+}
+
+impl ActiveJob {
+    pub fn repeat(&self) -> Option<Repeat> {
+        match (self.repeat_count, self.repeat_interval_secs) {
+            (Some(count), Some(interval_secs)) if count > 0 => Some(Repeat {
+                count,
+                interval_secs,
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn stop_rules(&self) -> StopRules {
+        self.stop_rules.parse().unwrap_or_default()
+    }
+}
+
+/// Device summary for lists and the UI.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceSummary {
+    pub device_id: DeviceId,
+    pub protocol: Protocol,
+    pub unit_type_id: UnitTypeId,
+    pub profile_id: ProfileId,
+    pub serial: Option<String>,
+    pub software_version: Option<String>,
+    pub ip: Option<String>,
+    pub last_inform_at: Option<OffsetDateTime>,
+    pub next_inform_due: Option<OffsetDateTime>,
+}
+
+/// Full device view for the API/UI.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Detail {
+    pub summary: DeviceSummary,
+    pub params: ParameterTree,
+    pub overrides: Values,
+    pub mode: ProvisioningMode,
+    pub pending_action: Option<PendingAction>,
+    pub current_job: Option<CurrentJob>,
+    pub job_history: JobHistory,
+    pub comment: String,
+    pub inspection_message: Option<String>,
+    pub first_seen_at: Option<OffsetDateTime>,
+    pub periodic_interval: Option<i32>,
+    pub connection_request_url: Option<String>,
+    pub udp_connection_request_address: Option<String>,
+}
+
+/// A device to create (pre-provisioning via API, or auto-registration).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewDevice {
+    pub device_id: DeviceId,
+    pub protocol: Protocol,
+    pub unit_type_id: UnitTypeId,
+    pub profile_id: ProfileId,
+    pub oui: Option<Oui>,
+    pub product_class: Option<ProductClass>,
+    pub serial: Option<SerialNumber>,
+    /// Connection-request credentials the ACS will set on the device (SD-29).
+    pub cr_username: Option<String>,
+    pub cr_password: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Job {
+    pub id: JobId,
+    pub unit_type_id: UnitTypeId,
+    pub group_id: GroupId,
+    pub name: JobName,
+    pub description: String,
+    pub kind: JobKind,
+    pub class: ActionClass,
+    pub status: JobStatus,
+    pub file_id: Option<FileId>,
+    pub params: Values,
+    pub stop_rules: StopRules,
+    pub unconfirmed_timeout_secs: u32,
+    pub depends_on: Option<JobId>,
+    pub repeat_count: Option<u32>,
+    pub repeat_interval_secs: Option<u32>,
+    pub stages: Vec<Stage>,
+    pub current_stage: u32,
+    pub stage_filled_at: Option<OffsetDateTime>,
+    pub stage_limit: Option<i64>,
+    pub started_count: i64,
+    pub counters: JobCounters,
+    pub paused_reason: Option<String>,
+    pub created_at: OffsetDateTime,
+    pub started_at: Option<OffsetDateTime>,
+    pub completed_at: Option<OffsetDateTime>,
+}
+
+/// Operator input for creating or editing a job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobInput {
+    pub name: JobName,
+    pub description: String,
+    pub group_id: GroupId,
+    pub kind: JobKind,
+    /// Defaults to the kind's class.
+    pub class: Option<ActionClass>,
+    pub file_id: Option<FileId>,
+    pub params: Values,
+    pub stop_rules: StopRules,
+    pub unconfirmed_timeout_secs: u32,
+    pub depends_on: Option<JobId>,
+    pub repeat_count: Option<u32>,
+    pub repeat_interval_secs: Option<u32>,
+    pub stages: Vec<Stage>,
+}
+
+impl JobInput {
+    /// Cross-field validation that types alone cannot express.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.kind.requires_file() && self.file_id.is_none() {
+            return Err(format!("{} jobs need a file", self.kind.as_str()));
+        }
+        if self.kind != JobKind::Config && !self.params.is_empty() {
+            return Err("only config jobs take parameters".into());
+        }
+        if self.kind == JobKind::Config && self.params.is_empty() {
+            return Err("config jobs need at least one parameter".into());
+        }
+        if self.repeat_count.is_some() != self.repeat_interval_secs.is_some() {
+            return Err("repeat count and interval go together".into());
+        }
+        if self.unconfirmed_timeout_secs < 60 {
+            return Err("unconfirmed timeout must be at least 60 seconds".into());
+        }
+        Ok(())
+    }
+}
+
+/// A device's run of a job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobDevice {
+    pub device_id: DeviceId,
+    pub status: DeviceJobStatus,
+    pub runs: i32,
+    pub reason: Option<String>,
+    pub started_at: OffsetDateTime,
+    pub finished_at: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileMeta {
+    pub id: FileId,
+    pub unit_type_id: UnitTypeId,
+    pub name: FileName,
+    pub kind: FileKind,
+    pub version: Option<SoftwareVersion>,
+    pub description: String,
+    pub target_name: Option<String>,
+    pub size: i64,
+    pub sha256: String,
+    pub owner: Option<String>,
+    pub created_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Row {
+    pub time: OffsetDateTime,
+    pub device_id: Option<String>,
+    pub ip: String,
+    pub facility: i16,
+    pub severity: i16,
+    pub hostname: String,
+    pub tag: String,
+    pub message: String,
+    pub event_no: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyslogEvent {
+    pub id: SyslogEventId,
+    pub unit_type_id: UnitTypeId,
+    pub event_no: i32,
+    pub name: Name,
+    pub description: String,
+    pub group_id: Option<GroupId>,
+    pub expression: SyslogExpr,
+    pub store_policy: StorePolicy,
+    pub delete_limit: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyslogEventInput {
+    pub event_no: i32,
+    pub name: Name,
+    pub description: String,
+    pub group_id: Option<GroupId>,
+    pub expression: SyslogExpr,
+    pub store_policy: StorePolicy,
+    pub delete_limit: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Heartbeat {
+    pub id: HeartbeatId,
+    pub unit_type_id: UnitTypeId,
+    pub name: Name,
+    pub group_id: GroupId,
+    pub expression: SyslogExpr,
+    pub timeout_hours: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeartbeatInput {
+    pub name: Name,
+    pub group_id: GroupId,
+    pub expression: SyslogExpr,
+    pub timeout_hours: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Trigger {
+    pub id: TriggerId,
+    pub unit_type_id: UnitTypeId,
+    pub name: Name,
+    pub description: String,
+    pub kind: TriggerKind,
+    pub notify: NotifyType,
+    pub active: bool,
+    pub group_id: Option<GroupId>,
+    pub parent_id: Option<TriggerId>,
+    pub syslog_event_id: Option<SyslogEventId>,
+    pub eval_period_minutes: i32,
+    pub notify_interval_hours: Option<i32>,
+    pub thresholds: Thresholds,
+    pub actions: Vec<TriggerAction>,
+    pub last_notified_at: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TriggerInput {
+    pub name: Name,
+    pub description: String,
+    pub kind: TriggerKind,
+    pub notify: NotifyType,
+    pub active: bool,
+    pub group_id: Option<GroupId>,
+    pub parent_id: Option<TriggerId>,
+    pub syslog_event_id: Option<SyslogEventId>,
+    pub eval_period_minutes: i32,
+    pub notify_interval_hours: Option<i32>,
+    pub thresholds: Thresholds,
+    pub actions: Vec<TriggerAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Release {
+    pub id: i64,
+    pub trigger_id: TriggerId,
+    pub no_events: i32,
+    pub no_events_per_device: i32,
+    pub no_devices: i32,
+    pub first_event_at: OffsetDateTime,
+    pub released_at: OffsetDateTime,
+    pub notified_at: Option<OffsetDateTime>,
+    pub action_results: serde_json::Value,
+}
+
+/// What a user may do (FreeACS: admin flag + access list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Everything, including users and permissions.
+    Admin,
+    /// Read and write within the permitted unit types/profiles.
+    Operator,
+    /// Read within the permitted unit types/profiles.
+    ReadOnly,
+}
+
+impl Role {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::Operator => "operator",
+            Self::ReadOnly => "read_only",
+        }
+    }
+}
+
+impl std::str::FromStr for Role {
+    type Err = crate::ids::InvalidValue;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "admin" => Ok(Self::Admin),
+            "operator" => Ok(Self::Operator),
+            "read_only" => Ok(Self::ReadOnly),
+            _ => Err(crate::ids::InvalidValue::new("role", "unknown", s)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct User {
+    pub id: UserId,
+    pub username: Username,
+    pub full_name: String,
+    pub role: Role,
+}
+
+/// A permission: a unit type, optionally narrowed to one profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scope {
+    pub unit_type_id: UnitTypeId,
+    pub profile_id: Option<ProfileId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Token {
+    pub id: i64,
+    pub user_id: UserId,
+    pub name: String,
+    pub created_at: OffsetDateTime,
+    pub last_used_at: Option<OffsetDateTime>,
+    pub expires_at: Option<OffsetDateTime>,
+}
+
+/// An authenticated caller and what they may touch. One implementation for the REST API and
+/// the UI's server functions, so their permissions cannot drift apart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Principal {
+    pub user: User,
+    /// `None` for admins (everything).
+    pub scopes: Option<Vec<Scope>>,
+}
+
+impl Principal {
+    pub fn is_admin(&self) -> bool {
+        self.user.role == Role::Admin
+    }
+
+    pub fn can_see(&self, ut: UnitTypeId) -> bool {
+        self.scopes
+            .as_ref()
+            .is_none_or(|s| s.iter().any(|x| x.unit_type_id == ut))
+    }
+
+    /// Read access to (unit type, profile).
+    pub fn can_read(&self, ut: UnitTypeId, profile: Option<ProfileId>) -> bool {
+        self.scopes.as_ref().is_none_or(|s| {
+            s.iter().any(|x| {
+                x.unit_type_id == ut
+                    && (x.profile_id.is_none() || profile.is_none() || x.profile_id == profile)
+            })
+        })
+    }
+
+    /// Write access to (unit type, profile); unit-type-wide changes need a unit-type-wide scope.
+    pub fn can_write(&self, ut: UnitTypeId, profile: Option<ProfileId>) -> bool {
+        self.user.role != Role::ReadOnly
+            && self.scopes.as_ref().is_none_or(|s| {
+                s.iter().any(|x| {
+                    x.unit_type_id == ut
+                        && (x.profile_id.is_none()
+                            || (profile.is_some() && x.profile_id == profile))
+                })
+            })
+    }
+}

@@ -11,9 +11,10 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use base64::Engine as _;
+use ferroacs_model::api::Principal;
 use ferroacs_model::ids::{ProfileId, UnitTypeId};
 use ferroacs_storage::StorageError;
-use ferroacs_storage::users::{self, Role, Scope, User};
+use ferroacs_storage::users::{self, Role, User};
 use serde_json::json;
 
 use crate::app::AppState;
@@ -94,68 +95,46 @@ pub fn verify_password(password: &str, phc: &str) -> bool {
     })
 }
 
-/// An authenticated caller.
+/// An authenticated caller (wraps the shared [`Principal`] checks).
 #[derive(Debug, Clone)]
 pub struct Auth {
     pub user: User,
-    /// `None` for admins (everything).
-    scopes: Option<Vec<Scope>>,
+    pub principal: Principal,
 }
 
 impl Auth {
     pub fn require_admin(&self) -> Result<(), ApiError> {
-        if self.user.role == Role::Admin {
+        if self.principal.is_admin() {
             Ok(())
         } else {
             Err(ApiError::forbidden())
         }
     }
 
-    fn require_write(&self) -> Result<(), ApiError> {
-        if self.user.role == Role::ReadOnly {
-            Err(ApiError::forbidden())
-        } else {
-            Ok(())
-        }
-    }
-
-    /// May see this unit type (at all).
     pub fn can_see(&self, ut: UnitTypeId) -> bool {
-        self.scopes
-            .as_ref()
-            .is_none_or(|s| s.iter().any(|x| x.unit_type_id == ut))
+        self.principal.can_see(ut)
     }
 
-    /// Read access to (unit type, profile).
     pub fn read(&self, ut: UnitTypeId, profile: Option<ProfileId>) -> Result<(), ApiError> {
-        let ok = self.scopes.as_ref().is_none_or(|s| {
-            s.iter().any(|x| {
-                x.unit_type_id == ut
-                    && (x.profile_id.is_none() || profile.is_none() || x.profile_id == profile)
-            })
-        });
-        if ok {
+        if self.principal.can_read(ut, profile) {
             Ok(())
         } else {
             Err(ApiError::forbidden())
         }
     }
 
-    /// Write access to (unit type, profile). Unit-type-wide changes need a unit-type-wide scope.
     pub fn write(&self, ut: UnitTypeId, profile: Option<ProfileId>) -> Result<(), ApiError> {
-        self.require_write()?;
-        let ok = self.scopes.as_ref().is_none_or(|s| {
-            s.iter().any(|x| {
-                x.unit_type_id == ut
-                    && (x.profile_id.is_none() || (profile.is_some() && x.profile_id == profile))
-            })
-        });
-        if ok {
+        if self.principal.can_write(ut, profile) {
             Ok(())
         } else {
             Err(ApiError::forbidden())
         }
     }
+}
+
+/// Loads the principal (role + scopes) of a user.
+pub async fn principal(pool: &sqlx::PgPool, user: User) -> Result<Principal, StorageError> {
+    users::principal(pool, user).await
 }
 
 async fn resolve(state: &AppState, parts: &Parts) -> Result<Option<User>, ApiError> {
@@ -214,18 +193,8 @@ impl FromRequestParts<AppState> for Auth {
                 "authentication required".into(),
             ));
         };
-        let scopes = if user.role == Role::Admin {
-            None
-        } else {
-            Some(
-                users::scopes(&state.pool, user.id)
-                    .await?
-                    .into_iter()
-                    .map(|(_, s)| s)
-                    .collect(),
-            )
-        };
-        Ok(Self { user, scopes })
+        let principal = principal(&state.pool, user.clone()).await?;
+        Ok(Self { user, principal })
     }
 }
 

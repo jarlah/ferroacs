@@ -1,61 +1,17 @@
 //! Users, permissions, API tokens and UI sessions (U-01..U-05).
 
 use ferroacs_model::ids::{ProfileId, UnitTypeId, UserId, Username};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
 use crate::error::{StorageError, StorageResult, parse};
 
-/// What a user may do (FreeACS: admin flag + access list).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    /// Everything, including users and permissions.
-    Admin,
-    /// Read and write within the permitted unit types/profiles.
-    Operator,
-    /// Read within the permitted unit types/profiles.
-    ReadOnly,
-}
+pub use ferroacs_model::api::Role;
 
-impl Role {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Admin => "admin",
-            Self::Operator => "operator",
-            Self::ReadOnly => "read_only",
-        }
-    }
-}
+pub use ferroacs_model::api::User;
 
-impl std::str::FromStr for Role {
-    type Err = ferroacs_model::ids::InvalidValue;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "admin" => Ok(Self::Admin),
-            "operator" => Ok(Self::Operator),
-            "read_only" => Ok(Self::ReadOnly),
-            _ => Err(ferroacs_model::ids::InvalidValue::new("role", "unknown", s)),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct User {
-    pub id: UserId,
-    pub username: Username,
-    pub full_name: String,
-    pub role: Role,
-}
-
-/// A permission: a unit type, optionally narrowed to one profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Scope {
-    pub unit_type_id: UnitTypeId,
-    pub profile_id: Option<ProfileId>,
-}
+pub use ferroacs_model::api::Scope;
 
 pub fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
@@ -185,15 +141,7 @@ pub async fn delete_scope(pool: &PgPool, id: i64) -> StorageResult<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Token {
-    pub id: i64,
-    pub user_id: UserId,
-    pub name: String,
-    pub created_at: OffsetDateTime,
-    pub last_used_at: Option<OffsetDateTime>,
-    pub expires_at: Option<OffsetDateTime>,
-}
+pub use ferroacs_model::api::Token;
 
 /// Stores a token (only its SHA-256).
 pub async fn create_token(
@@ -282,4 +230,20 @@ pub async fn delete_session(pool: &PgPool, secret: &str) -> StorageResult<()> {
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Role and scopes of a user, for permission checks.
+pub async fn principal(pool: &PgPool, user: User) -> StorageResult<ferroacs_model::api::Principal> {
+    let scopes = if user.role == Role::Admin {
+        None
+    } else {
+        Some(
+            scopes(pool, user.id)
+                .await?
+                .into_iter()
+                .map(|(_, s)| s)
+                .collect(),
+        )
+    };
+    Ok(ferroacs_model::api::Principal { user, scopes })
 }

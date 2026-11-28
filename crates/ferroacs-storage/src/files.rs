@@ -9,20 +9,7 @@ use time::OffsetDateTime;
 
 use crate::error::{StorageError, StorageResult, parse};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileMeta {
-    pub id: FileId,
-    pub unit_type_id: UnitTypeId,
-    pub name: FileName,
-    pub kind: FileKind,
-    pub version: Option<SoftwareVersion>,
-    pub description: String,
-    pub target_name: Option<String>,
-    pub size: i64,
-    pub sha256: String,
-    pub owner: Option<String>,
-    pub created_at: OffsetDateTime,
-}
+pub use ferroacs_model::api::FileMeta;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewFile {
