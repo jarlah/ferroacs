@@ -777,3 +777,147 @@ pub async fn prune_objects(pool: &PgPool, id: &DeviceId, objects: &[String]) -> 
     .await?;
     Ok(())
 }
+
+/// Full device view for the API/UI.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Detail {
+    pub summary: DeviceSummary,
+    pub params: ParameterTree,
+    pub overrides: Values,
+    pub mode: ProvisioningMode,
+    pub pending_action: Option<PendingAction>,
+    pub current_job: Option<CurrentJob>,
+    pub job_history: JobHistory,
+    pub comment: String,
+    pub inspection_message: Option<String>,
+    pub first_seen_at: Option<OffsetDateTime>,
+    pub periodic_interval: Option<i32>,
+    pub connection_request_url: Option<String>,
+    pub udp_connection_request_address: Option<String>,
+}
+
+pub async fn detail(pool: &PgPool, id: &DeviceId) -> StorageResult<Detail> {
+    let r = sqlx::query!(
+        r#"SELECT device_id AS "device_id: DeviceId", protocol, unit_type_id AS "unit_type_id: UnitTypeId",
+                  profile_id AS "profile_id: ProfileId", serial, software_version, ip, last_inform_at, next_inform_due,
+                  params AS "params: Json<ParameterTree>", overrides AS "overrides: Json<Values>", provisioning_mode,
+                  pending_action, current_job AS "current_job: Json<CurrentJob>", job_history AS "job_history: Json<JobHistory>",
+                  comment, inspection_message, first_seen_at, periodic_interval, connection_request_url,
+                  udp_connection_request_address
+           FROM devices WHERE device_id = $1"#,
+        id as &DeviceId
+    )
+    .fetch_optional(pool)
+    .await?
+    .ok_or(StorageError::NotFound("device"))?;
+    Ok(Detail {
+        summary: DeviceSummary {
+            device_id: r.device_id,
+            protocol: parse("devices", &r.protocol)?,
+            unit_type_id: r.unit_type_id,
+            profile_id: r.profile_id,
+            serial: r.serial,
+            software_version: r.software_version,
+            ip: r.ip,
+            last_inform_at: r.last_inform_at,
+            next_inform_due: r.next_inform_due,
+        },
+        params: r.params.0,
+        overrides: r.overrides.0,
+        mode: parse("devices", &r.provisioning_mode)?,
+        pending_action: opt(r.pending_action.as_deref())?,
+        current_job: r.current_job.map(|j| j.0),
+        job_history: r.job_history.0,
+        comment: r.comment,
+        inspection_message: r.inspection_message,
+        first_seen_at: r.first_seen_at,
+        periodic_interval: r.periodic_interval,
+        connection_request_url: r.connection_request_url,
+        udp_connection_request_address: r.udp_connection_request_address,
+    })
+}
+
+pub async fn set_override(
+    pool: &PgPool,
+    id: &DeviceId,
+    path: &ParameterPath,
+    value: &TypedValue,
+) -> StorageResult<()> {
+    let n = sqlx::query!(
+        "UPDATE devices SET overrides = overrides || jsonb_build_object($2::text, $3::jsonb), updated_at = now() WHERE device_id = $1",
+        id as &DeviceId,
+        path.as_str(),
+        Json(value) as _,
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if n == 0 {
+        return Err(StorageError::NotFound("device"));
+    }
+    Ok(())
+}
+
+/// Removes one override, or all of them with `None` (FreeACS `delallparams`).
+pub async fn delete_override(
+    pool: &PgPool,
+    id: &DeviceId,
+    path: Option<&ParameterPath>,
+) -> StorageResult<()> {
+    sqlx::query!(
+        "UPDATE devices SET overrides = CASE WHEN $2::text IS NULL THEN '{}'::jsonb ELSE overrides - $2::text END, updated_at = now()
+         WHERE device_id = $1",
+        id as &DeviceId,
+        path.map(ParameterPath::as_str),
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Moves a device to another profile of the same unit type (FreeACS `moveunit`).
+pub async fn set_profile(pool: &PgPool, id: &DeviceId, profile: ProfileId) -> StorageResult<()> {
+    let n = sqlx::query!(
+        "UPDATE devices d SET profile_id = $2, updated_at = now() FROM profiles p
+         WHERE d.device_id = $1 AND p.id = $2 AND p.unit_type_id = d.unit_type_id",
+        id as &DeviceId,
+        profile as ProfileId,
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if n == 0 {
+        return Err(StorageError::Conflict(
+            "device not found or profile belongs to another unit type".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn set_comment(
+    pool: &PgPool,
+    id: &DeviceId,
+    comment: &str,
+    inspection: Option<&str>,
+) -> StorageResult<()> {
+    sqlx::query!(
+        "UPDATE devices SET comment = $2, inspection_message = $3, updated_at = now() WHERE device_id = $1",
+        id as &DeviceId,
+        comment,
+        inspection,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Deletes all devices of a profile (FreeACS `delallunits`).
+pub async fn delete_by_profile(pool: &PgPool, profile: ProfileId) -> StorageResult<u64> {
+    Ok(sqlx::query!(
+        "DELETE FROM devices WHERE profile_id = $1",
+        profile as ProfileId
+    )
+    .execute(pool)
+    .await?
+    .rows_affected())
+}

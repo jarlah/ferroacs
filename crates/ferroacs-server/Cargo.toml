@@ -43,6 +43,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 hex.workspace = true
 base64 = "0.22"
+argon2 = "0.5"
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 rand = "0.10"
 uuid = { version = "1", features = ["v4"] }
 bytes = "1"
@@ -54,4 +56,4 @@ workspace = true
 serde_json.workspace = true
 ferroacs-sim.workspace = true
 ferroacs-cwmp.workspace = true
-reqwest = { version = "0.13", default-features = false }
+reqwest = { version = "0.13", default-features = false, features = ["json"] }

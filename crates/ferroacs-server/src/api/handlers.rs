@@ -1,0 +1,1106 @@
+//! `/api/v1` handlers. Every handler authorises against the caller's role and scopes.
+
+use axum::Json;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use ferroacs_model::device::{FileKind, PendingAction, ProvisioningMode};
+use ferroacs_model::group::GroupFilter;
+use ferroacs_model::ids::{
+    DeviceId, FileId, FileName, GroupId, HeartbeatId, JobId, ProfileId, ProfileName,
+    SoftwareVersion, SyslogEventId, TriggerId, UnitTypeId, UserId, Username,
+};
+use ferroacs_model::job::{DeviceJobStatus, JobStatus};
+use ferroacs_model::param::{ParameterPath, TypedValue};
+use ferroacs_model::schema::ParamDef;
+use ferroacs_storage::devices::{self, DeviceQuery};
+use ferroacs_storage::groups::{self, GroupInput};
+use ferroacs_storage::jobs_admin::{self, JobInput};
+use ferroacs_storage::syslog::{
+    self, HeartbeatInput, SearchFilter, SyslogEventInput, TriggerInput,
+};
+use ferroacs_storage::unit_types::{self, NewUnitType};
+use ferroacs_storage::users::{self, Role, Scope};
+use ferroacs_storage::{files, profiles};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{ApiError, ApiResult, Auth, hash_password};
+use crate::app::AppState;
+
+type S = State<AppState>;
+
+#[allow(clippy::unnecessary_wraps)] // lets handlers end with `ok()`
+fn ok() -> ApiResult<Value> {
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---- status ----------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct Status {
+    version: &'static str,
+    node_id: String,
+    user: String,
+    role: Role,
+    devices: i64,
+    cr_queue: i64,
+}
+
+async fn status(State(st): S, auth: Auth) -> ApiResult<Status> {
+    Ok(Json(Status {
+        version: env!("CARGO_PKG_VERSION"),
+        node_id: st.node_id.clone(),
+        user: auth.user.username.to_string(),
+        role: auth.user.role,
+        devices: devices::count(&st.pool, None, &GroupFilter::all()).await?,
+        cr_queue: ferroacs_storage::cr_queue::pending(&st.pool).await?,
+    }))
+}
+
+// ---- unit types ------------------------------------------------------------------------
+
+async fn ut_list(State(st): S, auth: Auth) -> ApiResult<Vec<unit_types::UnitType>> {
+    Ok(Json(
+        unit_types::list(&st.pool)
+            .await?
+            .into_iter()
+            .filter(|u| auth.can_see(u.id))
+            .collect(),
+    ))
+}
+
+async fn ut_create(State(st): S, auth: Auth, Json(n): Json<NewUnitType>) -> ApiResult<Value> {
+    auth.require_admin()?;
+    let id = unit_types::create(&st.pool, &n).await?;
+    profiles::create(&st.pool, id, &ProfileName::try_from("default")?).await?;
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn ut_get(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<unit_types::UnitType> {
+    auth.read(UnitTypeId(id), None)?;
+    Ok(Json(unit_types::get(&st.pool, UnitTypeId(id)).await?))
+}
+
+async fn ut_update(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(n): Json<NewUnitType>,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(id), None)?;
+    unit_types::update(&st.pool, UnitTypeId(id), &n).await?;
+    ok()
+}
+
+#[derive(Deserialize)]
+struct Cascade {
+    #[serde(default)]
+    cascade: bool,
+}
+
+async fn ut_delete(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Query(c): Query<Cascade>,
+) -> ApiResult<Value> {
+    auth.require_admin()?;
+    unit_types::delete(&st.pool, UnitTypeId(id), c.cascade).await?;
+    ok()
+}
+
+async fn ut_params_put(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(defs): Json<Vec<ParamDef>>,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(id), None)?;
+    unit_types::upsert_params(&st.pool, UnitTypeId(id), &defs).await?;
+    ok()
+}
+
+async fn ut_param_delete(
+    State(st): S,
+    auth: Auth,
+    Path((id, path)): Path<(i64, String)>,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(id), None)?;
+    unit_types::delete_param(&st.pool, UnitTypeId(id), &ParameterPath::try_from(path)?).await?;
+    ok()
+}
+
+/// FreeACS `unittypeexport`: unit type with parameters, profiles and groups.
+async fn ut_export(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    let ut = UnitTypeId(id);
+    auth.read(ut, None)?;
+    Ok(Json(json!({
+        "unit_type": unit_types::get(&st.pool, ut).await?,
+        "profiles": profiles::list(&st.pool, ut).await?,
+        "groups": groups::list(&st.pool, ut).await?,
+    })))
+}
+
+// ---- profiles --------------------------------------------------------------------------
+
+async fn profile_list(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+) -> ApiResult<Vec<profiles::Profile>> {
+    auth.read(UnitTypeId(ut), None)?;
+    Ok(Json(
+        profiles::list(&st.pool, UnitTypeId(ut))
+            .await?
+            .into_iter()
+            .filter(|p| auth.read(p.unit_type_id, Some(p.id)).is_ok())
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+struct NameBody {
+    name: String,
+}
+
+async fn profile_create(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+    Json(b): Json<NameBody>,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(ut), None)?;
+    let id = profiles::create(&st.pool, UnitTypeId(ut), &ProfileName::try_from(b.name)?).await?;
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn profile_get(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<profiles::Profile> {
+    let p = profiles::get(&st.pool, ProfileId(id)).await?;
+    auth.read(p.unit_type_id, Some(p.id))?;
+    Ok(Json(p))
+}
+
+async fn profile_update(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(mut p): Json<profiles::Profile>,
+) -> ApiResult<Value> {
+    let cur = profiles::get(&st.pool, ProfileId(id)).await?;
+    auth.write(cur.unit_type_id, Some(cur.id))?;
+    p.id = cur.id;
+    p.unit_type_id = cur.unit_type_id;
+    // Rules are type-checked before they are stored (ADR-0013).
+    if !p.rules.trim().is_empty() {
+        let ut = unit_types::get(&st.pool, cur.unit_type_id).await?;
+        ferroacs_rules::compile(&p.rules, &ut.schema)
+            .map_err(|e| ApiError::bad(format!("rules: {e}")))?;
+    }
+    profiles::update(&st.pool, &p).await?;
+    ok()
+}
+
+async fn profile_delete(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    let cur = profiles::get(&st.pool, ProfileId(id)).await?;
+    auth.write(cur.unit_type_id, None)?;
+    profiles::delete(&st.pool, cur.id).await?;
+    ok()
+}
+
+async fn profile_param_put(
+    State(st): S,
+    auth: Auth,
+    Path((id, path)): Path<(i64, String)>,
+    Json(v): Json<TypedValue>,
+) -> ApiResult<Value> {
+    let cur = profiles::get(&st.pool, ProfileId(id)).await?;
+    auth.write(cur.unit_type_id, Some(cur.id))?;
+    let path = ParameterPath::try_from(path)?;
+    check_value(&st, cur.unit_type_id, &path, &v).await?;
+    profiles::set_param(&st.pool, cur.id, &path, &v).await?;
+    ok()
+}
+
+async fn profile_param_delete(
+    State(st): S,
+    auth: Auth,
+    Path((id, path)): Path<(i64, String)>,
+) -> ApiResult<Value> {
+    let cur = profiles::get(&st.pool, ProfileId(id)).await?;
+    auth.write(cur.unit_type_id, Some(cur.id))?;
+    profiles::delete_param(&st.pool, cur.id, &ParameterPath::try_from(path)?).await?;
+    ok()
+}
+
+async fn profile_devices_delete(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    let cur = profiles::get(&st.pool, ProfileId(id)).await?;
+    auth.write(cur.unit_type_id, Some(cur.id))?;
+    let n = devices::delete_by_profile(&st.pool, cur.id).await?;
+    Ok(Json(json!({ "deleted": n })))
+}
+
+/// Desired values must exist in the unit type, be writable, and satisfy type and constraint.
+async fn check_value(
+    st: &AppState,
+    ut: UnitTypeId,
+    path: &ParameterPath,
+    v: &TypedValue,
+) -> Result<(), ApiError> {
+    let ut = unit_types::get(&st.pool, ut).await?;
+    let def = ut
+        .schema
+        .get(path)
+        .ok_or_else(|| ApiError::bad(format!("{path} is not a parameter of this unit type")))?;
+    if !def.flags.is_writable() {
+        return Err(ApiError::bad(format!("{path} is read-only")));
+    }
+    def.check_value(v.value())?;
+    if let Some(ferroacs_model::schema::ParamConstraint::Regex(re)) = &def.constraint {
+        let ok = regex_lite_match(re, v.value());
+        if !ok {
+            return Err(ApiError::bad(format!(
+                "{:?} does not match {re}",
+                v.value()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn regex_lite_match(re: &str, v: &str) -> bool {
+    regex::Regex::new(&format!("^(?:{re})$")).is_ok_and(|r| r.is_match(v))
+}
+
+// ---- devices ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+struct DeviceListQuery {
+    unit_type: Option<i64>,
+    profile: Option<i64>,
+    group: Option<i64>,
+    search: Option<String>,
+    after: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn device_list(
+    State(st): S,
+    auth: Auth,
+    Query(q): Query<DeviceListQuery>,
+) -> ApiResult<Vec<devices::DeviceSummary>> {
+    let mut filter = GroupFilter::all();
+    let mut unit_type = q.unit_type.map(UnitTypeId);
+    if let Some(g) = q.group {
+        let g = groups::get(&st.pool, GroupId(g)).await?;
+        filter = g.effective_filter;
+        unit_type = Some(g.unit_type_id);
+    }
+    match unit_type {
+        Some(ut) => auth.read(ut, q.profile.map(ProfileId))?,
+        None if auth.user.role == Role::Admin => {}
+        None => return Err(ApiError::bad("unit_type is required for scoped users")),
+    }
+    let list = devices::list(
+        &st.pool,
+        &DeviceQuery {
+            unit_type,
+            profile: q.profile.map(ProfileId),
+            filter,
+            search: q.search,
+            after: q.after.map(DeviceId::try_from).transpose()?,
+            limit: q.limit.unwrap_or(100),
+        },
+    )
+    .await?;
+    Ok(Json(
+        list.into_iter()
+            .filter(|d| auth.read(d.unit_type_id, Some(d.profile_id)).is_ok())
+            .collect(),
+    ))
+}
+
+async fn device_create(
+    State(st): S,
+    auth: Auth,
+    Json(d): Json<devices::NewDevice>,
+) -> ApiResult<Value> {
+    auth.write(d.unit_type_id, Some(d.profile_id))?;
+    devices::create(&st.pool, &d).await?;
+    ok()
+}
+
+async fn device_of(
+    st: &AppState,
+    auth: &Auth,
+    id: &str,
+    write: bool,
+) -> Result<devices::Detail, ApiError> {
+    let d = devices::detail(&st.pool, &DeviceId::try_from(id)?).await?;
+    let (ut, p) = (d.summary.unit_type_id, Some(d.summary.profile_id));
+    if write {
+        auth.write(ut, p)?;
+    } else {
+        auth.read(ut, p)?;
+    }
+    Ok(d)
+}
+
+async fn device_get(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<String>,
+) -> ApiResult<devices::Detail> {
+    Ok(Json(device_of(&st, &auth, &id, false).await?))
+}
+
+async fn device_delete(State(st): S, auth: Auth, Path(id): Path<String>) -> ApiResult<Value> {
+    let d = device_of(&st, &auth, &id, true).await?;
+    devices::delete(&st.pool, &d.summary.device_id).await?;
+    ok()
+}
+
+async fn device_override_put(
+    State(st): S,
+    auth: Auth,
+    Path((id, path)): Path<(String, String)>,
+    Json(v): Json<TypedValue>,
+) -> ApiResult<Value> {
+    let d = device_of(&st, &auth, &id, true).await?;
+    let path = ParameterPath::try_from(path)?;
+    check_value(&st, d.summary.unit_type_id, &path, &v).await?;
+    devices::set_override(&st.pool, &d.summary.device_id, &path, &v).await?;
+    ok()
+}
+
+async fn device_override_delete(
+    State(st): S,
+    auth: Auth,
+    Path((id, path)): Path<(String, String)>,
+) -> ApiResult<Value> {
+    let d = device_of(&st, &auth, &id, true).await?;
+    let path = (path != "*")
+        .then(|| ParameterPath::try_from(path))
+        .transpose()?;
+    devices::delete_override(&st.pool, &d.summary.device_id, path.as_ref()).await?;
+    ok()
+}
+
+async fn device_kick(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<String>,
+) -> ApiResult<crate::cr::KickResult> {
+    let d = device_of(&st, &auth, &id, true).await?;
+    Ok(Json(crate::cr::kick(&st, &d.summary.device_id).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum DeviceAction {
+    Reboot,
+    FactoryReset,
+    Cancel,
+    Mode {
+        mode: ProvisioningMode,
+    },
+    Discover,
+    Move {
+        profile_id: ProfileId,
+    },
+    Comment {
+        comment: String,
+        inspection_message: Option<String>,
+    },
+}
+
+/// One-shot operations (FreeACS shell `provision`, `readall`, `regular`, `moveunit`, Reset/Restart).
+async fn device_action(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<String>,
+    Json(a): Json<DeviceAction>,
+) -> ApiResult<Value> {
+    let d = device_of(&st, &auth, &id, true).await?;
+    let id = &d.summary.device_id;
+    match a {
+        DeviceAction::Reboot => {
+            devices::set_pending_action(&st.pool, id, Some(PendingAction::Reboot)).await?;
+        }
+        DeviceAction::FactoryReset => {
+            devices::set_pending_action(&st.pool, id, Some(PendingAction::FactoryReset)).await?;
+        }
+        DeviceAction::Cancel => devices::set_pending_action(&st.pool, id, None).await?,
+        DeviceAction::Mode { mode } => devices::set_mode(&st.pool, id, mode, false).await?,
+        DeviceAction::Discover => devices::set_mode(&st.pool, id, d.mode, true).await?,
+        DeviceAction::Move { profile_id } => {
+            auth.write(d.summary.unit_type_id, Some(profile_id))?;
+            devices::set_profile(&st.pool, id, profile_id).await?;
+        }
+        DeviceAction::Comment {
+            comment,
+            inspection_message,
+        } => {
+            devices::set_comment(&st.pool, id, &comment, inspection_message.as_deref()).await?;
+        }
+    }
+    ok()
+}
+
+async fn device_syslog(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<syslog::Row>> {
+    let d = device_of(&st, &auth, &id, false).await?;
+    Ok(Json(
+        syslog::search(
+            &st.pool,
+            &SearchFilter {
+                device_id: Some(d.summary.device_id),
+                limit: 200,
+                ..SearchFilter::default()
+            },
+        )
+        .await?,
+    ))
+}
+
+// ---- groups ----------------------------------------------------------------------------
+
+async fn group_list(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+) -> ApiResult<Vec<groups::Group>> {
+    auth.read(UnitTypeId(ut), None)?;
+    Ok(Json(groups::list(&st.pool, UnitTypeId(ut)).await?))
+}
+
+async fn group_create(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+    Json(g): Json<GroupInput>,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(ut), None)?;
+    Ok(Json(
+        json!({ "id": groups::create(&st.pool, UnitTypeId(ut), &g).await? }),
+    ))
+}
+
+async fn group_get(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    let g = groups::get(&st.pool, GroupId(id)).await?;
+    auth.read(g.unit_type_id, None)?;
+    let count = groups::count_devices(&st.pool, g.id).await?;
+    Ok(Json(
+        json!({ "group": g, "devices": count, "jsonpath": g.effective_filter.to_jsonpath() }),
+    ))
+}
+
+async fn group_update(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(g): Json<GroupInput>,
+) -> ApiResult<Value> {
+    let cur = groups::get(&st.pool, GroupId(id)).await?;
+    auth.write(cur.unit_type_id, None)?;
+    groups::update(&st.pool, cur.id, &g).await?;
+    ok()
+}
+
+async fn group_delete(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    let cur = groups::get(&st.pool, GroupId(id)).await?;
+    auth.write(cur.unit_type_id, None)?;
+    groups::delete(&st.pool, cur.id).await?;
+    ok()
+}
+
+// ---- jobs ------------------------------------------------------------------------------
+
+async fn job_list(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+) -> ApiResult<Vec<jobs_admin::Job>> {
+    auth.read(UnitTypeId(ut), None)?;
+    Ok(Json(jobs_admin::list(&st.pool, UnitTypeId(ut)).await?))
+}
+
+async fn job_create(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+    Json(j): Json<JobInput>,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(ut), None)?;
+    Ok(Json(
+        json!({ "id": jobs_admin::create(&st.pool, UnitTypeId(ut), &j).await? }),
+    ))
+}
+
+async fn job_get(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<jobs_admin::Job> {
+    let j = jobs_admin::get(&st.pool, JobId(id)).await?;
+    auth.read(j.unit_type_id, None)?;
+    Ok(Json(j))
+}
+
+async fn job_update(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(j): Json<JobInput>,
+) -> ApiResult<Value> {
+    let cur = jobs_admin::get(&st.pool, JobId(id)).await?;
+    auth.write(cur.unit_type_id, None)?;
+    jobs_admin::update(&st.pool, cur.id, &j).await?;
+    ok()
+}
+
+async fn job_delete(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    let cur = jobs_admin::get(&st.pool, JobId(id)).await?;
+    auth.write(cur.unit_type_id, None)?;
+    jobs_admin::delete(&st.pool, cur.id).await?;
+    ok()
+}
+
+#[derive(Deserialize)]
+struct StatusBody {
+    status: JobStatus,
+}
+
+async fn job_status(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(b): Json<StatusBody>,
+) -> ApiResult<Value> {
+    let cur = jobs_admin::get(&st.pool, JobId(id)).await?;
+    auth.write(cur.unit_type_id, None)?;
+    jobs_admin::set_status(&st.pool, cur.id, b.status, None).await?;
+    ok()
+}
+
+#[derive(Deserialize)]
+struct JobDevicesQuery {
+    status: Option<DeviceJobStatus>,
+    limit: Option<i64>,
+}
+
+async fn job_devices(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Query(q): Query<JobDevicesQuery>,
+) -> ApiResult<Vec<jobs_admin::JobDevice>> {
+    let cur = jobs_admin::get(&st.pool, JobId(id)).await?;
+    auth.read(cur.unit_type_id, None)?;
+    Ok(Json(
+        jobs_admin::devices(&st.pool, cur.id, q.status, q.limit.unwrap_or(1000)).await?,
+    ))
+}
+
+async fn job_retry_failed(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    let cur = jobs_admin::get(&st.pool, JobId(id)).await?;
+    auth.write(cur.unit_type_id, None)?;
+    Ok(Json(
+        json!({ "retried": jobs_admin::retry_failed(&st.pool, cur.id).await? }),
+    ))
+}
+
+// ---- files -----------------------------------------------------------------------------
+
+async fn file_list(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+) -> ApiResult<Vec<files::FileMeta>> {
+    auth.read(UnitTypeId(ut), None)?;
+    Ok(Json(files::list(&st.pool, UnitTypeId(ut)).await?))
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    name: String,
+    kind: FileKind,
+    version: Option<String>,
+    #[serde(default)]
+    description: String,
+    target_name: Option<String>,
+}
+
+async fn file_upload(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+    Query(q): Query<UploadQuery>,
+    body: Bytes,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(ut), None)?;
+    let id = files::create(
+        &st.pool,
+        UnitTypeId(ut),
+        &files::NewFile {
+            name: FileName::try_from(q.name)?,
+            kind: q.kind,
+            version: q.version.map(SoftwareVersion::try_from).transpose()?,
+            description: q.description,
+            target_name: q.target_name,
+            owner: Some(auth.user.username.to_string()),
+        },
+        &body,
+    )
+    .await?;
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn file_download(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let meta = files::get(&st.pool, FileId(id)).await?;
+    auth.read(meta.unit_type_id, None)?;
+    let bytes = files::content(&st.pool, meta.id, meta.name.as_str())
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "file".into()))?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
+async fn file_delete(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    let meta = files::get(&st.pool, FileId(id)).await?;
+    auth.write(meta.unit_type_id, None)?;
+    files::delete(&st.pool, meta.id).await?;
+    ok()
+}
+
+// ---- syslog, events, heartbeats, triggers ----------------------------------------------
+
+#[derive(Deserialize, Default)]
+struct SyslogQuery {
+    device_id: Option<String>,
+    unit_type: Option<i64>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    from: Option<time::OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    to: Option<time::OffsetDateTime>,
+    max_severity: Option<i16>,
+    facility: Option<i16>,
+    event_no: Option<i32>,
+    contains: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn syslog_search(
+    State(st): S,
+    auth: Auth,
+    Query(q): Query<SyslogQuery>,
+) -> ApiResult<Vec<syslog::Row>> {
+    match q.unit_type {
+        Some(ut) => auth.read(UnitTypeId(ut), None)?,
+        None => auth.require_admin()?,
+    }
+    Ok(Json(
+        syslog::search(
+            &st.pool,
+            &SearchFilter {
+                device_id: q.device_id.map(DeviceId::try_from).transpose()?,
+                unit_type_id: q.unit_type.map(UnitTypeId),
+                from: q.from,
+                to: q.to,
+                max_severity: q.max_severity,
+                facility: q.facility,
+                event_no: q.event_no,
+                contains: q.contains,
+                limit: q.limit.unwrap_or(500),
+            },
+        )
+        .await?,
+    ))
+}
+
+async fn event_list(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+) -> ApiResult<Vec<syslog::SyslogEvent>> {
+    auth.read(UnitTypeId(ut), None)?;
+    Ok(Json(syslog::events(&st.pool, &[ut]).await?))
+}
+
+async fn event_create(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+    Json(e): Json<SyslogEventInput>,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(ut), None)?;
+    Ok(Json(
+        json!({ "id": syslog::create_event(&st.pool, UnitTypeId(ut), &e).await? }),
+    ))
+}
+
+async fn event_update(
+    State(st): S,
+    auth: Auth,
+    Path((ut, id)): Path<(i64, i64)>,
+    Json(e): Json<SyslogEventInput>,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(ut), None)?;
+    syslog::update_event(&st.pool, SyslogEventId(id), &e).await?;
+    ok()
+}
+
+async fn event_delete(
+    State(st): S,
+    auth: Auth,
+    Path((ut, id)): Path<(i64, i64)>,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(ut), None)?;
+    syslog::delete_event(&st.pool, SyslogEventId(id)).await?;
+    ok()
+}
+
+async fn hb_list(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+) -> ApiResult<Vec<syslog::Heartbeat>> {
+    auth.read(UnitTypeId(ut), None)?;
+    Ok(Json(
+        syslog::heartbeats(&st.pool, Some(UnitTypeId(ut))).await?,
+    ))
+}
+
+async fn hb_create(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+    Json(h): Json<HeartbeatInput>,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(ut), None)?;
+    Ok(Json(
+        json!({ "id": syslog::create_heartbeat(&st.pool, UnitTypeId(ut), &h).await? }),
+    ))
+}
+
+async fn hb_delete(State(st): S, auth: Auth, Path((ut, id)): Path<(i64, i64)>) -> ApiResult<Value> {
+    auth.write(UnitTypeId(ut), None)?;
+    syslog::delete_heartbeat(&st.pool, HeartbeatId(id)).await?;
+    ok()
+}
+
+async fn trigger_list(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+) -> ApiResult<Vec<syslog::Trigger>> {
+    auth.read(UnitTypeId(ut), None)?;
+    Ok(Json(
+        syslog::triggers(&st.pool, Some(UnitTypeId(ut))).await?,
+    ))
+}
+
+async fn trigger_create(
+    State(st): S,
+    auth: Auth,
+    Path(ut): Path<i64>,
+    Json(t): Json<TriggerInput>,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(ut), None)?;
+    Ok(Json(
+        json!({ "id": syslog::create_trigger(&st.pool, UnitTypeId(ut), &t).await? }),
+    ))
+}
+
+async fn trigger_delete(
+    State(st): S,
+    auth: Auth,
+    Path((ut, id)): Path<(i64, i64)>,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(ut), None)?;
+    syslog::delete_trigger(&st.pool, TriggerId(id)).await?;
+    ok()
+}
+
+async fn trigger_releases(
+    State(st): S,
+    auth: Auth,
+    Path((ut, id)): Path<(i64, i64)>,
+) -> ApiResult<Vec<syslog::Release>> {
+    auth.read(UnitTypeId(ut), None)?;
+    Ok(Json(syslog::releases(&st.pool, TriggerId(id), 200).await?))
+}
+
+// ---- users, permissions, tokens ----------------------------------------------------------
+
+#[derive(Deserialize)]
+struct UserInput {
+    username: String,
+    #[serde(default)]
+    full_name: String,
+    password: Option<String>,
+    role: Role,
+}
+
+async fn user_list(State(st): S, auth: Auth) -> ApiResult<Vec<users::User>> {
+    auth.require_admin()?;
+    Ok(Json(users::list(&st.pool).await?))
+}
+
+async fn user_create(State(st): S, auth: Auth, Json(u): Json<UserInput>) -> ApiResult<Value> {
+    auth.require_admin()?;
+    let pw = u
+        .password
+        .filter(|p| p.len() >= 8)
+        .ok_or_else(|| ApiError::bad("password of at least 8 characters required"))?;
+    let id = users::create(
+        &st.pool,
+        &Username::try_from(u.username)?,
+        &u.full_name,
+        &hash_password(&pw)?,
+        u.role,
+    )
+    .await?;
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn user_update(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(u): Json<UserInput>,
+) -> ApiResult<Value> {
+    auth.require_admin()?;
+    let hash = u
+        .password
+        .filter(|p| !p.is_empty())
+        .map(|p| hash_password(&p))
+        .transpose()?;
+    users::update(&st.pool, UserId(id), &u.full_name, u.role, hash.as_deref()).await?;
+    ok()
+}
+
+async fn user_delete(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    auth.require_admin()?;
+    if auth.user.id == UserId(id) {
+        return Err(ApiError::bad("you cannot delete yourself"));
+    }
+    users::delete(&st.pool, UserId(id)).await?;
+    ok()
+}
+
+async fn perm_list(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Vec<(i64, Scope)>> {
+    auth.require_admin()?;
+    Ok(Json(users::scopes(&st.pool, UserId(id)).await?))
+}
+
+async fn perm_add(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(s): Json<Scope>,
+) -> ApiResult<Value> {
+    auth.require_admin()?;
+    Ok(Json(
+        json!({ "id": users::add_scope(&st.pool, UserId(id), s).await? }),
+    ))
+}
+
+async fn perm_delete(
+    State(st): S,
+    auth: Auth,
+    Path((_, pid)): Path<(i64, i64)>,
+) -> ApiResult<Value> {
+    auth.require_admin()?;
+    users::delete_scope(&st.pool, pid).await?;
+    ok()
+}
+
+#[derive(Deserialize)]
+struct TokenInput {
+    name: String,
+    #[serde(default)]
+    days: Option<i64>,
+}
+
+/// Creates an API token for the caller; the secret is returned once.
+async fn token_create(State(st): S, auth: Auth, Json(t): Json<TokenInput>) -> ApiResult<Value> {
+    let secret = format!(
+        "fa_{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let expires = t
+        .days
+        .map(|d| time::OffsetDateTime::now_utc() + time::Duration::days(d));
+    let id = users::create_token(&st.pool, auth.user.id, &t.name, &secret, expires).await?;
+    Ok(Json(json!({ "id": id, "token": secret })))
+}
+
+async fn token_list(State(st): S, auth: Auth) -> ApiResult<Vec<users::Token>> {
+    Ok(Json(users::tokens(&st.pool, auth.user.id).await?))
+}
+
+async fn token_delete(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    users::delete_token(&st.pool, auth.user.id, id).await?;
+    ok()
+}
+
+#[derive(Deserialize)]
+struct LoginInput {
+    username: String,
+    password: String,
+}
+
+/// UI login: sets the session cookie (U-04).
+async fn login(State(st): S, Json(l): Json<LoginInput>) -> Result<Response, ApiError> {
+    let Some((user, hash)) = users::by_username(&st.pool, &l.username).await? else {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "invalid credentials".into(),
+        ));
+    };
+    if !super::verify_password(&l.password, &hash) {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "invalid credentials".into(),
+        ));
+    }
+    let secret = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    users::create_session(&st.pool, user.id, &secret, time::Duration::hours(12)).await?;
+    let cookie = format!(
+        "{}={secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200",
+        super::UI_COOKIE
+    );
+    Ok((
+        [(header::SET_COOKIE, cookie)],
+        Json(json!({ "user": user })),
+    )
+        .into_response())
+}
+
+/// Ends the UI session.
+async fn logout(State(st): S, headers: axum::http::HeaderMap) -> Result<Response, ApiError> {
+    let secret = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|kv| {
+            kv.trim()
+                .strip_prefix(&format!("{}=", super::UI_COOKIE))
+                .map(str::to_owned)
+        });
+    if let Some(s) = secret {
+        users::delete_session(&st.pool, &s).await?;
+    }
+    let cookie = format!(
+        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+        super::UI_COOKIE
+    );
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
+}
+
+async fn whoami(auth: Auth) -> ApiResult<users::User> {
+    Ok(Json(auth.user))
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/status", get(status))
+        .route("/login", post(login))
+        .route("/logout", post(logout))
+        .route("/whoami", get(whoami))
+        .route("/unit-types", get(ut_list).post(ut_create))
+        .route(
+            "/unit-types/{id}",
+            get(ut_get).put(ut_update).delete(ut_delete),
+        )
+        .route("/unit-types/{id}/export", get(ut_export))
+        .route("/unit-types/{id}/params", put(ut_params_put))
+        .route("/unit-types/{id}/params/{path}", delete(ut_param_delete))
+        .route(
+            "/unit-types/{id}/profiles",
+            get(profile_list).post(profile_create),
+        )
+        .route(
+            "/unit-types/{id}/groups",
+            get(group_list).post(group_create),
+        )
+        .route("/unit-types/{id}/jobs", get(job_list).post(job_create))
+        .route(
+            "/unit-types/{id}/files",
+            get(file_list)
+                .post(file_upload)
+                .layer(DefaultBodyLimit::max(1024 * 1024 * 1024)),
+        )
+        .route(
+            "/unit-types/{id}/syslog-events",
+            get(event_list).post(event_create),
+        )
+        .route(
+            "/unit-types/{ut}/syslog-events/{id}",
+            put(event_update).delete(event_delete),
+        )
+        .route("/unit-types/{id}/heartbeats", get(hb_list).post(hb_create))
+        .route("/unit-types/{ut}/heartbeats/{id}", delete(hb_delete))
+        .route(
+            "/unit-types/{id}/triggers",
+            get(trigger_list).post(trigger_create),
+        )
+        .route("/unit-types/{ut}/triggers/{id}", delete(trigger_delete))
+        .route(
+            "/unit-types/{ut}/triggers/{id}/releases",
+            get(trigger_releases),
+        )
+        .route(
+            "/profiles/{id}",
+            get(profile_get).put(profile_update).delete(profile_delete),
+        )
+        .route(
+            "/profiles/{id}/params/{path}",
+            put(profile_param_put).delete(profile_param_delete),
+        )
+        .route("/profiles/{id}/devices", delete(profile_devices_delete))
+        .route(
+            "/groups/{id}",
+            get(group_get).put(group_update).delete(group_delete),
+        )
+        .route("/devices", get(device_list).post(device_create))
+        .route("/devices/{id}", get(device_get).delete(device_delete))
+        .route(
+            "/devices/{id}/overrides/{path}",
+            put(device_override_put).delete(device_override_delete),
+        )
+        .route("/devices/{id}/kick", post(device_kick))
+        .route("/devices/{id}/action", post(device_action))
+        .route("/devices/{id}/syslog", get(device_syslog))
+        .route(
+            "/jobs/{id}",
+            get(job_get).put(job_update).delete(job_delete),
+        )
+        .route("/jobs/{id}/status", post(job_status))
+        .route("/jobs/{id}/devices", get(job_devices))
+        .route("/jobs/{id}/retry-failed", post(job_retry_failed))
+        .route("/files/{id}", get(file_download).delete(file_delete))
+        .route("/syslog", get(syslog_search))
+        .route("/users", get(user_list).post(user_create))
+        .route("/users/{id}", put(user_update).delete(user_delete))
+        .route("/users/{id}/permissions", get(perm_list).post(perm_add))
+        .route("/users/{id}/permissions/{pid}", delete(perm_delete))
+        .route("/tokens", get(token_list).post(token_create))
+        .route("/tokens/{id}", delete(token_delete))
+}

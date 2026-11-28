@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET overrides = overrides || jsonb_build_object($2::text, $3::jsonb), updated_at = now() WHERE device_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "852499461360008cf88fe6599630541c86c4d3946e5d90b0076fd935caa031ac"
+}

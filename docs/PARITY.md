@@ -159,11 +159,11 @@ Test column names the test(s) that cover the row (crate::module or `e2e/<file>`)
 
 | ID | Old feature | ferroacs equivalent | Status | Tests |
 |----|-------------|--------------------|--------|-------|
-| U-01 | Users (username, secret, fullname, admin flag) | `users` (argon2id hash) | ⬜ | |
-| U-02 | Access list `WEB[pages]`/Admin | `Role` enum: Admin / Operator / ReadOnly + page groups; enforced in API layer | ⬜ | |
-| U-03 | Permissions scoped to unit type (+ optional profile) | `permissions` table; every storage query filtered by allowed scopes | ⬜ | |
-| U-04 | Login to web UI | Session cookie (signed, stateless JWT-free: server-side `ui_sessions` table) | ⬜ | |
-| U-05 | API auth (webservice used user/password) | Bearer API tokens (`api_tokens`) + basic | ⬜ | |
+| U-01 | Users (username, secret, fullname, admin flag) | `users` (argon2id hash) | ✅ | e2e_api |
+| U-02 | Access list `WEB[pages]`/Admin | `Role` enum: Admin / Operator / ReadOnly + page groups; enforced in API layer | ✅ | e2e_api (roles admin/operator/read_only) |
+| U-03 | Permissions scoped to unit type (+ optional profile) | `permissions` table; every storage query filtered by allowed scopes | ✅ | e2e_api (scoped read-only user) |
+| U-04 | Login to web UI | Session cookie (signed, stateless JWT-free: server-side `ui_sessions` table) | ✅ | e2e_api (login/logout cookie; UI page pending UI-20) |
+| U-05 | API auth (webservice used user/password) | Bearer API tokens (`api_tokens`) + basic | ✅ | e2e_api (bearer tokens, basic) |
 | U-06 | Certificates (Ping Communication licence keys for Report/Provisioning) | | ❌ Proprietary licence gating; ferroacs is OSS with no licence keys. TLS certs are server config | |
 
 ## 10. Monitor & ops
@@ -178,10 +178,10 @@ Test column names the test(s) that cover the row (crate::module or `e2e/<file>`)
 
 | ID | Old op | ferroacs REST `/api/v1` | Status | Tests |
 |----|--------|------------------------|--------|-------|
-| A-01 | GetUnittypes / AddOrChangeUnittype / DeleteUnittype | `GET/PUT/DELETE /unit-types[/{name}]` | ⬜ | |
-| A-02 | GetProfiles / AddOrChangeProfile / DeleteProfile | `/unit-types/{ut}/profiles[/{name}]` | ⬜ | |
-| A-03 | GetUnits / GetUnitIds / AddOrChangeUnit / DeleteUnit | `/devices`, `/devices/{id}` | ⬜ | |
-| A-04 | KickUnit | `POST /devices/{id}/kick` | ⬜ | |
+| A-01 | GetUnittypes / AddOrChangeUnittype / DeleteUnittype | `GET/PUT/DELETE /unit-types[/{name}]` | ✅ | e2e_api |
+| A-02 | GetProfiles / AddOrChangeProfile / DeleteProfile | `/unit-types/{ut}/profiles[/{name}]` | ✅ | e2e_api |
+| A-03 | GetUnits / GetUnitIds / AddOrChangeUnit / DeleteUnit | `/devices`, `/devices/{id}` | ✅ | e2e_api |
+| A-04 | KickUnit | `POST /devices/{id}/kick` | ✅ | e2e_api (POST /devices/{id}/kick), e2e_cr |
 
 ## 12. Shell (`shell/`) → `ferroacs-cli`
 

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id AS \"u: UserId\" FROM ui_sessions WHERE id_hash = $1 AND expires_at > now()",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "u: UserId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ui_sessions",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f4e34ccd8c6fa650791efe96c74831b2d7319f522f64c64a2f363eb468c81e71"
+}

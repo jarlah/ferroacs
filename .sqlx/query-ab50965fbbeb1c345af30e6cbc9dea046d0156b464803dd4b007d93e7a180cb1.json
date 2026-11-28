@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices d SET profile_id = $2, updated_at = now() FROM profiles p\n         WHERE d.device_id = $1 AND p.id = $2 AND p.unit_type_id = d.unit_type_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ab50965fbbeb1c345af30e6cbc9dea046d0156b464803dd4b007d93e7a180cb1"
+}

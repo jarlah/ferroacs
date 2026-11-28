@@ -17,6 +17,7 @@ pub mod profiles;
 pub mod sessions;
 pub mod syslog;
 pub mod unit_types;
+pub mod users;
 pub mod usp;
 
 pub use error::{StorageError, StorageResult};

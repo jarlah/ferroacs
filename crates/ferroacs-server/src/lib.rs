@@ -1,6 +1,7 @@
 //! ferroacs server library (the binary is a thin wrapper, so integration tests can start the
 //! server in-process).
 
+pub mod api;
 pub mod app;
 pub mod config;
 pub mod cr;
@@ -28,6 +29,7 @@ pub use config::Config;
 pub fn router(state: AppState) -> Router {
     let limit = state.config.cwmp.max_body_bytes;
     Router::new()
+        .nest("/api/v1", api::router())
         .route("/cwmp", post(cwmp::handle))
         .route("/tr069", post(cwmp::handle))
         .route("/files/{id}/{name}", get(files::download))
@@ -63,6 +65,7 @@ pub async fn serve_with_pool(
         .clone()
         .unwrap_or_else(|| format!("node-{}", uuid::Uuid::new_v4().simple()));
     let state = AppState::new(pool, config, node_id);
+    api::bootstrap_admin(&state).await?;
     start_udp_services(&state).await?;
     // Cross-node WebSocket delivery (holds one LISTEN connection).
     tokio::spawn(usp::outbox_listener(state.clone()));

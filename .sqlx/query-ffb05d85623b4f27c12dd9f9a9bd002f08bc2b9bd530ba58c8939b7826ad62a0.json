@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET overrides = CASE WHEN $2::text IS NULL THEN '{}'::jsonb ELSE overrides - $2::text END, updated_at = now()\n         WHERE device_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ffb05d85623b4f27c12dd9f9a9bd002f08bc2b9bd530ba58c8939b7826ad62a0"
+}
