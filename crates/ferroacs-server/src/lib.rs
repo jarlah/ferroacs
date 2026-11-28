@@ -7,10 +7,13 @@ pub mod cr;
 pub mod cwmp;
 pub mod files;
 pub mod health;
+pub mod mail;
 pub mod memo;
 pub mod provisioning;
 pub mod rules;
 pub mod stun;
+pub mod syslog;
+pub mod triggers;
 pub mod usp;
 
 use std::net::SocketAddr;
@@ -77,6 +80,13 @@ pub async fn start_udp_services(state: &AppState) -> anyhow::Result<()> {
         let _ = state.stun_socket.set(std::sync::Arc::clone(&socket));
         tokio::spawn(stun::run(state.clone(), socket));
     }
+    if state.config.syslog.enabled {
+        let socket =
+            std::sync::Arc::new(tokio::net::UdpSocket::bind(state.config.syslog.listen).await?);
+        tracing::info!(listen = %cr::describe(socket.local_addr().ok()), "syslog server listening");
+        let _ = state.syslog_addr.set(socket.local_addr()?);
+        tokio::spawn(syslog::run(state.clone(), socket));
+    }
     Ok(())
 }
 
@@ -86,6 +96,7 @@ pub fn spawn_workers(state: &AppState) {
         return;
     }
     tokio::spawn(cr::worker(state.clone()));
+    tokio::spawn(triggers::worker(state.clone()));
     tokio::spawn(ferroacs_jobs::run(
         state.pool.clone(),
         state.node_id.clone(),

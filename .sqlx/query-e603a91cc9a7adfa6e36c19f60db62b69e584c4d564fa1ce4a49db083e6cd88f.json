@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE trigger_releases SET notified_at = $3, action_results = $4 WHERE id = $2 AND trigger_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Timestamptz",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e603a91cc9a7adfa6e36c19f60db62b69e584c4d564fa1ce4a49db083e6cd88f"
+}

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE syslog_events SET event_no = $2, name = $3, description = $4, group_id = $5, expression = $6,\n                store_policy = $7, delete_limit = $8 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1429e66d77b98d5d3212cb229683679e05c489ce53473635824411537701bccc"
+}

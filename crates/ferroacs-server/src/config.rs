@@ -85,6 +85,29 @@ pub struct UdpServiceConfig {
     pub listen: SocketAddr,
 }
 
+/// Outgoing e-mail for trigger notifications.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmtpConfig {
+    pub host: String,
+    #[serde(default = "default_smtp_port")]
+    pub port: u16,
+    pub from: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    /// `starttls` (default), `tls` or `none` (local relays only).
+    #[serde(default = "default_smtp_security")]
+    pub security: String,
+}
+
+fn default_smtp_port() -> u16 {
+    587
+}
+
+fn default_smtp_security() -> String {
+    "starttls".into()
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -102,6 +125,9 @@ pub struct Config {
     pub syslog: UdpServiceConfig,
     /// Run background workers (job rules, kicks, triggers, retention) on this node.
     pub workers: bool,
+    pub smtp: Option<SmtpConfig>,
+    /// Where syslog messages are spooled while the database is unavailable (S-03).
+    pub spool_dir: std::path::PathBuf,
 }
 
 impl Default for Config {
@@ -124,6 +150,8 @@ impl Default for Config {
                 listen: SocketAddr::from(([0, 0, 0, 0], 5514)),
             },
             workers: true,
+            smtp: None,
+            spool_dir: std::path::PathBuf::from("spool"),
         }
     }
 }

@@ -74,6 +74,31 @@ impl SyslogExpr {
     pub fn matches(&self, message: &str) -> bool {
         glob_match(&self.glob, message) != self.negated
     }
+
+    /// Whether the expression is negated (`!…`).
+    pub fn negated(&self) -> bool {
+        self.negated
+    }
+
+    /// The positive part as an anchored PostgreSQL (ARE) regex, for `message ~ $1` queries.
+    /// Apply [`Self::negated`] in SQL.
+    pub fn to_sql_regex(&self) -> String {
+        let mut out = String::from("^");
+        for t in &self.glob {
+            match t {
+                GlobTok::Any => out.push_str(".*"),
+                GlobTok::One => out.push('.'),
+                GlobTok::Lit(c) => {
+                    if "\\^$.|?*+()[]{}".contains(*c) {
+                        out.push('\\');
+                    }
+                    out.push(*c);
+                }
+            }
+        }
+        out.push('$');
+        out
+    }
 }
 
 /// Linear-time glob match (greedy with single backtrack point).

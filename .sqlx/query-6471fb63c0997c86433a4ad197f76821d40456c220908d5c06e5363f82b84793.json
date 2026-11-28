@@ -1,0 +1,132 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT time, device_id, ip, facility, severity, hostname, tag, message, event_no FROM syslog\n           WHERE ($1::text IS NULL OR device_id = $1)\n             AND ($2::int8 IS NULL OR unit_type_id = $2)\n             AND time >= COALESCE($3, '-infinity'::timestamptz) AND time <= COALESCE($4, 'infinity'::timestamptz)\n             AND ($5::int2 IS NULL OR severity <= $5)\n             AND ($6::int2 IS NULL OR facility = $6)\n             AND ($7::int4 IS NULL OR event_no = $7)\n             AND ($8::text IS NULL OR message ILIKE $8)\n           ORDER BY time DESC LIMIT $9",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "syslog",
+            "name": "time"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "device_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "syslog",
+            "name": "device_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "ip",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "syslog",
+            "name": "ip"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "facility",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "syslog",
+            "name": "facility"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "severity",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "syslog",
+            "name": "severity"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "hostname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "syslog",
+            "name": "hostname"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "tag",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "syslog",
+            "name": "tag"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "message",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "syslog",
+            "name": "message"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "event_no",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "syslog",
+            "name": "event_no"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Timestamptz",
+        "Timestamptz",
+        "Int2",
+        "Int2",
+        "Int4",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "6471fb63c0997c86433a4ad197f76821d40456c220908d5c06e5363f82b84793"
+}

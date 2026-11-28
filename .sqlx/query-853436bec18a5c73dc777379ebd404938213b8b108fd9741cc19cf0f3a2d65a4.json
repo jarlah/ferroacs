@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM syslog s USING syslog_events e\n         WHERE s.unit_type_id = e.unit_type_id AND s.event_no = e.event_no AND e.delete_limit > 0\n           AND s.time < $1::timestamptz - make_interval(days => e.delete_limit)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "853436bec18a5c73dc777379ebd404938213b8b108fd9741cc19cf0f3a2d65a4"
+}

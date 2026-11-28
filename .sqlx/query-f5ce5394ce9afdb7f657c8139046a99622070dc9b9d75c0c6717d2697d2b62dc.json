@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.device_id AS \"device_id: DeviceId\", d.ip FROM devices d JOIN groups g ON g.unit_type_id = d.unit_type_id\n           WHERE g.id = $1 AND d.params @@ g.jsonpath::jsonpath AND d.last_inform_at > $3\n             AND NOT EXISTS (SELECT 1 FROM syslog s WHERE s.device_id = d.device_id AND s.time > $2\n                             AND ((s.message ~ $4) <> $5))\n             AND NOT EXISTS (SELECT 1 FROM syslog s WHERE s.device_id = d.device_id AND s.time > $2 AND s.message = $6)\n           LIMIT $7",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "device_id: DeviceId",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "device_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ip",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "ip"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "Bool",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "f5ce5394ce9afdb7f657c8139046a99622070dc9b9d75c0c6717d2697d2b62dc"
+}

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO syslog (time, device_id, unit_type_id, ip, facility, severity, hostname, tag, message, event_no)\n         SELECT * FROM unnest($1::timestamptz[], $2::text[], $3::int8[], $4::text[], $5::int2[], $6::int2[],\n                              $7::text[], $8::text[], $9::text[], $10::int4[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TimestamptzArray",
+        "TextArray",
+        "Int8Array",
+        "TextArray",
+        "Int2Array",
+        "Int2Array",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8c716f2247248b2b0ed13476b966670dc0f3940aef333c8b3f337acf9f6b51aa"
+}

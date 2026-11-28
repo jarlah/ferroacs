@@ -1,0 +1,220 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id: TriggerId\", unit_type_id AS \"unit_type_id: UnitTypeId\", name AS \"name: Name\", description,\n                  kind, notify, active, group_id AS \"group_id: GroupId\", parent_id AS \"parent_id: TriggerId\",\n                  syslog_event_id AS \"syslog_event_id: SyslogEventId\", eval_period_minutes, notify_interval_hours,\n                  no_events, no_events_per_device, no_devices, actions AS \"actions: Json<Vec<TriggerAction>>\",\n                  last_notified_at\n           FROM triggers WHERE ($1::int8 IS NULL OR unit_type_id = $1) ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: TriggerId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "unit_type_id: UnitTypeId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "unit_type_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name: Name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "notify",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "notify"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "active",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "active"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "group_id: GroupId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "group_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "parent_id: TriggerId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "parent_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "syslog_event_id: SyslogEventId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "syslog_event_id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "eval_period_minutes",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "eval_period_minutes"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "notify_interval_hours",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "notify_interval_hours"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "no_events",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "no_events"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "no_events_per_device",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "no_events_per_device"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "no_devices",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "no_devices"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "actions: Json<Vec<TriggerAction>>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "actions"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "last_notified_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "triggers",
+            "name": "last_notified_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "e49f143819d94efb9a9cb6f329e7326d7b348ed8df060480f0d9d272e973b08a"
+}

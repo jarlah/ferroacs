@@ -32,6 +32,8 @@ pub fn config() -> Config {
     c.provisioning.registration = Registration::Discovery;
     c.workers = false;
     c.stun.listen = "127.0.0.1:0".parse().unwrap();
+    c.syslog.listen = "127.0.0.1:0".parse().unwrap();
+    c.spool_dir = std::env::temp_dir().join(format!("ferroacs-spool-{}", uuid_like()));
     c
 }
 
@@ -64,4 +66,16 @@ pub fn cpe(server: &TestServer, serial: &str) -> ferroacs_sim::cwmp::Cpe {
     c.username = Some("acs".into());
     c.password = Some("acs-pass".into());
     ferroacs_sim::cwmp::Cpe::new(c, reqwest::Client::new()).unwrap()
+}
+
+fn uuid_like() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    format!(
+        "{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )
 }

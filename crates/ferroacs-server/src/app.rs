@@ -20,6 +20,8 @@ pub struct Inner {
     pub http: reqwest::Client,
     /// The STUN socket, once bound; UDP connection requests are sent from it (cr.rs).
     pub stun_socket: std::sync::OnceLock<Arc<tokio::net::UdpSocket>>,
+    /// Bound syslog address (tests use port 0).
+    pub syslog_addr: std::sync::OnceLock<std::net::SocketAddr>,
 }
 
 impl std::ops::Deref for AppState {
@@ -31,6 +33,8 @@ impl std::ops::Deref for AppState {
 
 impl AppState {
     pub fn new(pool: PgPool, config: Config, node_id: String) -> Self {
+        // TLS for outgoing HTTPS (webhooks, https connection-request URLs); idempotent.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         Self(Arc::new(Inner {
             pool,
             config,
@@ -42,6 +46,7 @@ impl AppState {
                 .build()
                 .unwrap_or_default(),
             stun_socket: std::sync::OnceLock::new(),
+            syslog_addr: std::sync::OnceLock::new(),
         }))
     }
 }

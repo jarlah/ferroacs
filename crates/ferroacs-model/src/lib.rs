@@ -15,3 +15,4 @@ pub mod group;
 pub mod job;
 pub mod provision;
 pub mod syslog_expr;
+pub mod trigger;

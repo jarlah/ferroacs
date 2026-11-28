@@ -1,0 +1,124 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id: SyslogEventId\", unit_type_id AS \"unit_type_id: UnitTypeId\", event_no, name AS \"name: Name\",\n                  description, group_id AS \"group_id: GroupId\", expression, store_policy, delete_limit\n           FROM syslog_events WHERE unit_type_id = ANY($1) ORDER BY unit_type_id, event_no",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: SyslogEventId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "syslog_events",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "unit_type_id: UnitTypeId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "syslog_events",
+            "name": "unit_type_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "event_no",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "syslog_events",
+            "name": "event_no"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "name: Name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "syslog_events",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "syslog_events",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "group_id: GroupId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "syslog_events",
+            "name": "group_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "expression",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "syslog_events",
+            "name": "expression"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "store_policy",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "syslog_events",
+            "name": "store_policy"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "delete_limit",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "syslog_events",
+            "name": "delete_limit"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "aa4afc7fc100255fdb5dfa03f2c5e888021a30f961bea8d02173ae8fd8f7f5e4"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO trigger_events (time, trigger_id, device_id) SELECT $1, $2, d FROM unnest($3::text[]) AS d",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b5ca2756495c1c96970f6939d0ecdc4d7780dad0f60b2bcb5e0853743ca68ce5"
+}

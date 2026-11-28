@@ -15,6 +15,7 @@ pub mod jobs_admin;
 pub mod leases;
 pub mod profiles;
 pub mod sessions;
+pub mod syslog;
 pub mod unit_types;
 
 pub use error::{StorageError, StorageResult};

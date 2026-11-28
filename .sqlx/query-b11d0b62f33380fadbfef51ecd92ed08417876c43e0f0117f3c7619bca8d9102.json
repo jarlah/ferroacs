@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO heartbeats (unit_type_id, name, group_id, expression, timeout_hours)\n           VALUES ($1, $2, $3, $4, $5) RETURNING id AS \"id: HeartbeatId\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: HeartbeatId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "heartbeats",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b11d0b62f33380fadbfef51ecd92ed08417876c43e0f0117f3c7619bca8d9102"
+}
