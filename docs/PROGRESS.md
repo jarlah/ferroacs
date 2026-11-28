@@ -47,15 +47,21 @@ Last fix: SD-30 (USP firmware verification race). Test settle window widened for
 `e2e_usp` (it was flaky only under full-suite load) — re-run the suite ~5x to confirm.
 
 ## Next
-1. DONE: REST API + CLI (e2e_api, e2e_cli). DONE: Leptos UI, all PARITY §13 pages, screenshots in
-   docs/screenshots (regenerate with scripts/screenshots/). Remaining UI polish: per-page <Title>,
-   job-param editor beyond JSON, group filter builder beyond JSON.
-2. USP golden tests (encoded request bytes).
-3. Reports: device/group count snapshot worker (device_counts/group_counts hypertables).
-4. Prometheus /metrics; retention worker for TSL-less installs.
-5. Load test script (scripts/loadtest.sh) + docs/PERFORMANCE.md (115/s sustained, 10x burst, 1M single node).
-6. cargo-deny config (deny.toml) so `just check` passes; interop suite (obuspa, SimulaTR69) in flake.
-7. Walk PARITY.md rows still ⬜ and mark ✅ with tests where implemented.
+Done since the UI milestone (2026-11-28): cargo-deny (`just check` green), USP golden tests
+(protoc-encoded fixtures; fixed Delete/Error/Set decoding and map ordering), Prometheus
+/metrics, count snapshots + TSL-less retention, load test + docs/PERFORMANCE.md (fixed the
+session-table hot path, migration 0006), UI editors/titles/sidebar, e2e_admin, parity walk
+(2 rows ⬜: D-04 generate, J-18 delete old jobs), Docker compose + `just run`.
+
+1. Interop suite (`just interop`, scripts/interop.sh; obuspa + SimulaTR69 built from flake.nix):
+   SimulaTR69 registers (digest), is read, accepts SPV after a connection request. It found a
+   real bug, now fixed: values accepted by SPV/USP Set were not merged into the stored tree.
+   Next: run the suite to the end (just fixed `wait_for` to re-evaluate its condition), then
+   the reboot step and the obuspa (USP over WebSocket) part, which has not run yet.
+2. MQTT over TLS (rumqttc TLS feature disabled for cargo-deny; needs a current rustls).
+3. Partial parity rows (🟡): conversation log (P-21), remaining quirks (P-20), unit type
+   import (D-13), J-18 old-job cleanup, D-04 generate; tests for SD-08/SD-19 status 1, J-12
+   chains, J-17 download-limit concurrency, T-03 email, C-03 CR host rewrite.
 
 ## Decisions log
 - ADR-0016: version-keyed memo for unit type snapshots.

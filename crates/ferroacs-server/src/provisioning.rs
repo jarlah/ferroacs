@@ -13,7 +13,7 @@ use ferroacs_model::job::{
     self, CanaryBucket, CurrentJob, DeviceEvent, DeviceJobStatus, Evidence, JobCandidate,
     JobHistoryEntry, JobKind, JobStatus, SelectionContext, Verification,
 };
-use ferroacs_model::param::{DataModelRoot, ParamType, ParameterPath, ParameterTree};
+use ferroacs_model::param::{DataModelRoot, ParamType, ParameterPath, ParameterTree, TypedValue};
 use ferroacs_model::provision::{
     self, AdmittedJob, Decision, DeviceFacts, Input, JobContext, ReadPlan,
 };
@@ -486,6 +486,11 @@ pub struct Finish {
     pub job: Option<JobId>,
     pub samples: Vec<(ParameterPath, f64)>,
     pub no_job_ran: bool,
+    /// Values the device accepted in this session (SPV status 0/1, USP Set without failures).
+    /// Merged into the stored tree: the fast path never re-reads them, so without this the
+    /// tree would keep showing the old values (found by the SimulaTR69 interop test).
+    #[serde(default)]
+    pub applied_values: Vec<(ParameterPath, TypedValue)>,
 }
 
 /// Persists the session result in one transaction and deletes the session row.
@@ -560,6 +565,13 @@ pub async fn finalize(
         },
     )
     .await?;
+    if !f.applied_values.is_empty() {
+        let mut patch = devices::ParameterTreePatch::default();
+        for (path, v) in &f.applied_values {
+            patch.value(path.clone(), v.value().to_owned(), v.ty());
+        }
+        devices::merge_params(&mut *tx, id, &patch).await?;
+    }
     events::param_samples(&mut *tx, now, id, p.bundle.unit_type_id, &f.samples).await?;
     tx.commit().await?;
     crate::metrics::session(protocol, &f.outcome, duration, u32::from(f.rpcs));

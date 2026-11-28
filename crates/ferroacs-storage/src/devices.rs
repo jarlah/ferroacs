@@ -481,8 +481,8 @@ pub async fn delete(pool: &PgPool, id: &DeviceId) -> StorageResult<()> {
 /// Merges reported values into the stored tree without loading it: each reported entry is
 /// merged key-wise into the existing `{v, t, w}` object, so a GPV report keeps the writability
 /// learnt from GetParameterNames.
-pub async fn merge_params(
-    pool: &PgPool,
+pub async fn merge_params<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
+    ex: E,
     id: &DeviceId,
     patch: &ParameterTreePatch,
 ) -> StorageResult<()> {
@@ -495,7 +495,7 @@ pub async fn merge_params(
         id as &DeviceId,
         Json(&patch.0) as _,
     )
-    .execute(pool)
+    .execute(ex)
     .await?;
     Ok(())
 }

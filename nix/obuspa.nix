@@ -25,6 +25,8 @@ stdenv.mkDerivation {
   buildInputs = [openssl sqlite zlib curl mosquitto libwebsockets];
   # Only the MTPs the interop suite uses; STOMP/CoAP need no extra libraries but are not tested.
   configureFlags = ["--disable-stomp" "--disable-coap" "--disable-bulkdata"];
+  # Upstream builds with -Werror; newer GCC flags an unused variable in examples/test_uds.
+  env.NIX_CFLAGS_COMPILE = "-Wno-error=unused-but-set-variable";
   enableParallelBuilding = true;
   meta = {
     description = "Broadband Forum reference USP (TR-369) agent";

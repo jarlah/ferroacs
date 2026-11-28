@@ -457,7 +457,8 @@ fn fail(data: &mut Data, msg: String) {
     data.queue.clear();
 }
 
-fn set_succeeded(data: &mut Data) {
+fn set_succeeded(data: &mut Data, values: &[(ParameterPath, TypedValue)]) {
+    data.finish.applied_values.extend(values.iter().cloned());
     if let Some(pii) = data.pending_pii.take() {
         data.finish.periodic_interval = Some(pii);
     }
@@ -628,10 +629,10 @@ async fn advance(
             }
             (Phase::Executing { action }, Some(o)) => {
                 match (&action, o) {
-                    (Action::Set { .. }, Outcome::Ok(Resp::Set { failures }))
+                    (Action::Set { values, .. }, Outcome::Ok(Resp::Set { failures }))
                         if failures.is_empty() =>
                     {
-                        set_succeeded(&mut r.data);
+                        set_succeeded(&mut r.data, values);
                     }
                     (Action::Set { .. }, Outcome::Ok(Resp::Set { failures })) => {
                         fail(&mut r.data, format!("Set failed: {failures:?}"));
@@ -743,7 +744,7 @@ async fn next_action(
             None => {
                 // Nothing USP-relevant (e.g. only CWMP ManagementServer values): treat as applied.
                 if matches!(action, Action::Set { .. }) {
-                    set_succeeded(&mut r.data);
+                    set_succeeded(&mut r.data, &[]);
                 }
             }
         }

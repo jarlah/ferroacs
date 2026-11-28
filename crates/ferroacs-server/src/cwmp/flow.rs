@@ -294,7 +294,8 @@ fn on_action_result(data: &mut Data, action: &Action, r: CpeResponse) {
         data.queue.clear();
     };
     match (action, r) {
-        (Action::Set { .. }, CpeResponse::SetParameterValues { status }) => {
+        (Action::Set { values, .. }, CpeResponse::SetParameterValues { status }) => {
+            data.finish.applied_values.extend(values.iter().cloned());
             if status == 1 {
                 tracing::info!(device = %data.device_id, "SPV status 1: applied after reboot (SD-08)");
             }

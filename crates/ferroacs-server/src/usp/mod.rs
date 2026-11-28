@@ -190,7 +190,7 @@ pub async fn handle_record(
                 .await?;
             }
             Ok(m @ (message::Inbound::Response { .. } | message::Inbound::Error { .. })) => {
-                flow::resume(state, &device, m).await?;
+                Box::pin(flow::resume(state, &device, m)).await?;
             }
             Err(e) => tracing::warn!(device = %device, error = %e, "undecodable USP msg"),
         },

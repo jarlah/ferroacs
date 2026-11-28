@@ -65,6 +65,13 @@ async fn bootstrap_discovery_provisioning_and_fast_path(pool: PgPool) {
     );
     assert_eq!(cpe.value("Device.WiFi.SSID.1.SSID"), Some("ferro"));
     assert_ne!(cpe.parameter_key(), first_key);
+    // The ACS's stored view follows a successful SPV (the fast path never re-reads it).
+    let tree = devices::load_params(&pool, &id).await.unwrap();
+    assert_eq!(
+        tree.value(&p("Device.WiFi.SSID.1.SSID")),
+        Some("ferro"),
+        "stored tree must reflect the applied value"
+    );
 
     // 3. Steady state: two HTTP round trips, no RPCs (ADR-0004).
     let s3 = cpe.session(&[]).await.unwrap();

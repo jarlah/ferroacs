@@ -16,10 +16,11 @@ cleanup() { for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; echo "--- logs in $OUT/"; exit 1; }
 ok() { echo "  ok: $*"; }
-# wait_for <seconds> <description> <command...>: retries the command every second.
+# wait_for <seconds> <description> '<shell condition>': re-evaluates the condition every second
+# (a string, so command substitutions inside it run on every attempt, not once).
 wait_for() {
-  local t=$1 d=$2; shift 2
-  for _ in $(seq 1 "$t"); do "$@" >/dev/null 2>&1 && { ok "$d"; return 0; }; sleep 1; done
+  local t=$1 d=$2 cond=$3
+  for _ in $(seq 1 "$t"); do eval "$cond" >/dev/null 2>&1 && { ok "$d"; return 0; }; sleep 1; done
   fail "$d (after ${t}s)"
 }
 
@@ -32,7 +33,7 @@ createdb -U postgres -O ferroacs $DB
 FERROACS_ADMIN_PASSWORD=$PASS RUST_LOG=info,sqlx=warn \
   ./target/debug/ferroacs-server --config tests/interop/ferroacs.toml > "$OUT/ferroacs.log" 2>&1 &
 PIDS+=($!)
-wait_for 60 "ferroacs ready" curl -fs $API/readyz
+wait_for 60 "ferroacs ready" 'curl -fs $API/readyz'
 
 echo "== CWMP: SimulaTR69"
 SERIAL_NUMBER=INTEROP0001 DATAMODEL_PATH=tests/interop/simulatr69-tr181.csv STATE_PATH="$OUT/simula-state.json" \
@@ -41,28 +42,28 @@ API_HOST=127.0.0.1 API_PORT=17547 CR_UDP=false REBOOT_DELAY=1s INFORM_INTERVAL=1
   "$SIMULA" > "$OUT/simulatr69.log" 2>&1 &
 PIDS+=($!)
 DEV=00D09F-SimulaGW-INTEROP0001
-wait_for 30 "device registered by discovery ($DEV)" sh -c "CLI() { ./target/debug/ferroacs --url $API --user admin --password $PASS --json \"\$@\"; }; CLI device show $DEV"
-param() { CLI device params "$1" | jq -r --arg p "$2" '.[$p].v // .[$p].value // (.[] | select(.path? == $p) | .value) // empty' 2>/dev/null; }
-wait_for 30 "SoftwareVersion read from the CPE" test "$(param $DEV Device.DeviceInfo.SoftwareVersion)" = "1.0.0"
+wait_for 30 "device registered by discovery ($DEV)" 'CLI device show $DEV'
+param() { CLI device params "$1" | jq -r --arg p "$2" '.[] | select(.path == $p) | .value'; }
+wait_for 30 "SoftwareVersion read from the CPE" '[ "$(param $DEV Device.DeviceInfo.SoftwareVersion)" = 1.0.0 ]'
 UT=$(CLI unit-type list | jq -r '.[] | select(.name == "SimulaGW") | .id')
 PROFILE=$(CLI profile list "$UT" | jq -r '.[0].id')
 CLI profile set-param "$PROFILE" Device.WiFi.SSID.1.SSID interop-ssid > /dev/null
 CLI device kick $DEV > /dev/null
-wait_for 60 "profile value applied after a connection request" test "$(param $DEV Device.WiFi.SSID.1.SSID)" = "interop-ssid"
-grep -q "interop-ssid" "$OUT/simulatr69.log" && ok "SimulaTR69 received SetParameterValues" || fail "SPV not seen by SimulaTR69"
+wait_for 60 "profile value applied after a connection request" '[ "$(param $DEV Device.WiFi.SSID.1.SSID)" = interop-ssid ]'
+grep -q "SetParameterValues" "$OUT/simulatr69.log" && ok "SimulaTR69 received SetParameterValues" || fail "SPV not seen by SimulaTR69"
 CLI device reboot $DEV > /dev/null
-wait_for 60 "reboot executed and confirmed by a BOOT inform" sh -c "grep -qiE 'reboot' '$OUT/simulatr69.log' && [ \"\$(./target/debug/ferroacs --url $API --user admin --password $PASS --json device show $DEV | jq -r '.pending_action // .device.pending_action // empty')\" = '' ]"
+wait_for 60 "reboot executed and confirmed by a BOOT inform" 'grep -q "1 BOOT" "$OUT/simulatr69.log" && [ -z "$(CLI device show $DEV | jq -r "..|.pending_action? // empty")" ]'
 
 echo "== USP: OB-USP-Agent over WebSocket"
-"$OBUSPA" -p -v 3 -r tests/interop/obuspa-factory-reset.txt -f "$OUT/obuspa.db" > "$OUT/obuspa.log" 2>&1 &
+"$OBUSPA" -p -v 3 -i lo -s "$OUT/obuspa.sock" -r tests/interop/obuspa-factory-reset.txt -f "$OUT/obuspa.db" > "$OUT/obuspa.log" 2>&1 &
 PIDS+=($!)
-wait_for 60 "USP agent registered" sh -c "./target/debug/ferroacs --url $API --user admin --password $PASS --json device list | jq -e '.[] | select(.protocol == \"usp\")'"
+wait_for 60 "USP agent registered" 'CLI device list | jq -e ".[] | select(.protocol == \"usp\")"'
 UDEV=$(CLI device list | jq -r '.[] | select(.protocol == "usp") | .device_id' | head -1)
-wait_for 60 "data model discovered (DeviceInfo.SoftwareVersion)" sh -c "./target/debug/ferroacs --url $API --user admin --password $PASS --json device params '$UDEV' | grep -q 'Device.DeviceInfo.SoftwareVersion'"
-UUT=$(CLI device show "$UDEV" | jq -r '.unit_type_id // .device.unit_type_id')
+wait_for 60 "data model discovered (DeviceInfo.SoftwareVersion)" 'CLI device params "$UDEV" | grep -q Device.DeviceInfo.SoftwareVersion'
+UUT=$(CLI device show "$UDEV" | jq -r '[..|.unit_type_id? // empty][0]')
 UPROFILE=$(CLI profile list "$UUT" | jq -r '.[0].id')
 CLI profile set-param "$UPROFILE" Device.LocalAgent.Controller.1.PeriodicNotifInterval 7200 --type unsignedInt > /dev/null
 CLI device kick "$UDEV" > /dev/null
-wait_for 60 "USP Set applied by the agent" test "$(param "$UDEV" Device.LocalAgent.Controller.1.PeriodicNotifInterval)" = "7200"
+wait_for 60 "USP Set applied by the agent" '[ "$(param "$UDEV" Device.LocalAgent.Controller.1.PeriodicNotifInterval)" = 7200 ]'
 
 echo "interop: all checks passed"

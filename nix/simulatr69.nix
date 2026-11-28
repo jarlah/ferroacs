@@ -13,7 +13,7 @@ buildGoModule {
     rev = "3f79ef8cf7ec73c14ea303adceeb447fef850012";
     hash = "sha256-v7qglEHzcNZBtQKaWEO84+oNpAEuee4k51xCsiaEjtQ=";
   };
-  vendorHash = lib.fakeHash;
+  vendorHash = "sha256-tSTw3pKQFoRfoKMDktpcSznUst5gS+65VAadirL1a0s=";
   subPackages = ["cmd/server"];
   postInstall = "mv $out/bin/server $out/bin/simulatr69";
   doCheck = false;
