@@ -139,7 +139,17 @@ async fn scenario(pool: PgPool, server: &common::TestServer, agent: Agent, id: &
         agent.value("Device.DeviceInfo.SoftwareVersion").as_deref(),
         Some("2.0.0")
     );
-    let j = jobs_admin::get(&pool, job).await.unwrap();
+    // The server records the job outcome asynchronously after handling the
+    // agent's OperationComplete notify, so agent quiescence alone doesn't
+    // guarantee the counter is persisted yet. Poll until it lands.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let j = loop {
+        let j = jobs_admin::get(&pool, job).await.unwrap();
+        if j.counters.completed_ok >= 1 || tokio::time::Instant::now() >= deadline {
+            break j;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     assert_eq!(j.counters.completed_ok, 1, "{j:?}");
     let _ = server;
 }
