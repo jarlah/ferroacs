@@ -47,14 +47,15 @@ Last fix: SD-30 (USP firmware verification race). Test settle window widened for
 `e2e_usp` (it was flaky only under full-suite load) — re-run the suite ~5x to confirm.
 
 ## Next
-1. USP golden tests (encoded request bytes). (e2e_usp confirmed stable: 5/5 full runs.)
-2. DONE: REST API `/api/v1` with users/roles/scopes/tokens/UI login, and `ferroacs-cli` (e2e_api, e2e_cli).
-3. Leptos UI (design system, all pages in PARITY §13), checked at phone/tablet/desktop.
-4. Reports: device/group count snapshots worker, report queries over caggs.
-5. Nodes table heartbeat + /metrics; retention worker for TSL-less installs.
-6. Load test script + docs/PERFORMANCE.md (10M-equivalent rate, 10x burst, 1M single node).
-7. cargo-deny config, README (self-hosting), interop suite (obuspa, SimulaTR69) in flake.
-8. Update PARITY.md statuses (most of §1–§8 rows are now implemented; mark ✅ with tests).
+1. DONE: REST API + CLI (e2e_api, e2e_cli). DONE: Leptos UI, all PARITY §13 pages, screenshots in
+   docs/screenshots (regenerate with scripts/screenshots/). Remaining UI polish: per-page <Title>,
+   job-param editor beyond JSON, group filter builder beyond JSON.
+2. USP golden tests (encoded request bytes).
+3. Reports: device/group count snapshot worker (device_counts/group_counts hypertables).
+4. Prometheus /metrics; retention worker for TSL-less installs.
+5. Load test script (scripts/loadtest.sh) + docs/PERFORMANCE.md (115/s sustained, 10x burst, 1M single node).
+6. cargo-deny config (deny.toml) so `just check` passes; interop suite (obuspa, SimulaTR69) in flake.
+7. Walk PARITY.md rows still ⬜ and mark ✅ with tests where implemented.
 
 ## Decisions log
 - ADR-0016: version-keyed memo for unit type snapshots.
