@@ -15,10 +15,16 @@ pub fn mount(r: Router<AppState>, state: &AppState) -> Router<AppState> {
     let o2 = opts.clone();
     let pool = state.pool.clone();
     let p2 = pool.clone();
+    let secure_cookies = state.config.secure_cookies();
     r.leptos_routes_with_context(
         state,
         routes,
-        move || leptos::context::provide_context(ferroacs_ui::server::Ctx { pool: p2.clone() }),
+        move || {
+            leptos::context::provide_context(ferroacs_ui::server::Ctx {
+                pool: p2.clone(),
+                secure_cookies,
+            });
+        },
         move || shell(o2.clone()),
     )
     .route(
@@ -30,6 +36,7 @@ pub fn mount(r: Router<AppState>, state: &AppState) -> Router<AppState> {
                     move || {
                         leptos::context::provide_context(ferroacs_ui::server::Ctx {
                             pool: pool.clone(),
+                            secure_cookies,
                         });
                     },
                     req,

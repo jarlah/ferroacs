@@ -2,6 +2,8 @@
 //! ferroacs server library (the binary is a thin wrapper, so integration tests can start the
 //! server in-process).
 
+use axum::serve::ListenerExt as _;
+
 pub mod api;
 pub mod app;
 pub mod config;
@@ -17,6 +19,7 @@ pub mod provisioning;
 pub mod rules;
 pub mod stun;
 pub mod syslog;
+pub mod tls;
 pub mod triggers;
 #[cfg(feature = "ui")]
 pub mod ui;
@@ -60,10 +63,41 @@ pub async fn serve_state(
     listener: tokio::net::TcpListener,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
+    let tls = tls_config(&state.config)?;
+    run_http(state, listener, tls, shutdown).await
+}
+
+/// Builds the rustls config when `[tls]` is set, so bad certificates fail at startup.
+fn tls_config(config: &Config) -> anyhow::Result<Option<std::sync::Arc<rustls::ServerConfig>>> {
+    config
+        .tls
+        .as_ref()
+        .map(tls::build_server_config)
+        .transpose()
+}
+
+/// Runs the HTTP(S) server on `listener` until `shutdown` resolves.
+async fn run_http(
+    state: AppState,
+    listener: tokio::net::TcpListener,
+    tls: Option<std::sync::Arc<rustls::ServerConfig>>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    match tls {
+        Some(cfg) => {
+            // `tap_io` gives the listener axum's generic `ConnectInfo<SocketAddr>` support.
+            let listener = tls::TlsListener::new(listener, cfg)?.tap_io(|_| {});
+            axum::serve(listener, app)
+                .with_graceful_shutdown(shutdown)
+                .await?;
+        }
+        None => {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(shutdown)
+                .await?;
+        }
+    }
     Ok(())
 }
 
@@ -78,6 +112,8 @@ pub async fn serve_with_pool(
         .node_id
         .clone()
         .unwrap_or_else(|| format!("node-{}", uuid::Uuid::new_v4().simple()));
+    let tls = tls_config(&config)?;
+    tls::log_transport_security(&config);
     let state = AppState::new(pool, config, node_id);
     api::bootstrap_admin(&state).await?;
     start_udp_services(&state).await?;
@@ -105,11 +141,7 @@ pub async fn serve_with_pool(
     // Cross-node WebSocket delivery (holds one LISTEN connection).
     tokio::spawn(usp::outbox_listener(state.clone()));
     spawn_workers(&state);
-    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await?;
-    Ok(())
+    run_http(state, listener, tls, shutdown).await
 }
 
 /// Binds the STUN server (TR-111) if enabled.

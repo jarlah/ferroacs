@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone)]
 pub struct Ctx {
     pub pool: sqlx::PgPool,
+    /// Add `Secure` to session cookies (served over HTTPS).
+    pub secure_cookies: bool,
 }
 
 #[cfg(feature = "ssr")]
@@ -99,8 +101,13 @@ pub async fn login(username: String, password: String) -> Result<User, ServerFnE
         .await
         .map_err(err)?;
     let resp = expect_context::<leptos_axum::ResponseOptions>();
+    let secure = if expect_context::<Ctx>().secure_cookies {
+        "; Secure"
+    } else {
+        ""
+    };
     let cookie = format!(
-        "{}={secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200",
+        "{}={secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200{secure}",
         ssr::COOKIE
     );
     if let Ok(v) = axum::http::HeaderValue::from_str(&cookie) {
@@ -111,15 +118,17 @@ pub async fn login(username: String, password: String) -> Result<User, ServerFnE
 
 #[server(prefix = "/ui-fn")]
 pub async fn logout() -> Result<(), ServerFnError> {
-    let pool = expect_context::<Ctx>().pool;
+    let ctx = expect_context::<Ctx>();
+    let pool = ctx.pool;
     if let Some(s) = ssr::session().await? {
         ferroacs_storage::users::delete_session(&pool, &s)
             .await
             .map_err(err)?;
     }
     let resp = expect_context::<leptos_axum::ResponseOptions>();
+    let secure = if ctx.secure_cookies { "; Secure" } else { "" };
     if let Ok(v) = axum::http::HeaderValue::from_str(&format!(
-        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}",
         ssr::COOKIE
     )) {
         resp.insert_header(axum::http::header::SET_COOKIE, v);

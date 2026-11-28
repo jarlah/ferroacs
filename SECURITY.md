@@ -45,7 +45,11 @@ Examples of issues in scope:
 
 Before exposing ferroacs to a production CPE network:
 
-1. **Always terminate TLS** in front of `/cwmp`, `/usp`, `/files`, `/uploads`, `/api/v1`, and the Web UI.
+1. **Always use TLS** for `/cwmp`, `/usp`, `/files`, `/uploads`, `/api/v1`, and the Web UI. Either
+   configure `[tls]` (ferroacs serves HTTPS itself, optionally with mTLS via `client_ca`), or
+   terminate TLS at a reverse proxy and set `behind_tls_proxy = true`. With neither, the server logs
+   an `INSECURE` warning at startup: credentials, tokens and device data then travel in plain text,
+   and running that way is at your own risk.
 2. **Generate a strong `secret_key`** (`openssl rand -hex 32`) shared across all cluster nodes; never
    use example keys from `config/docker.toml` or `config/dev.toml`.
 3. **Change the bootstrap admin password** (`FERROACS_ADMIN_PASSWORD`) and prefer scoped API tokens

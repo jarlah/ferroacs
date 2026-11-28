@@ -137,6 +137,23 @@ pub struct MqttTlsConfig {
     pub server_name: Option<String>,
 }
 
+/// Native TLS on the main listener (CWMP, USP WebSocket, API, UI).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerTlsConfig {
+    /// PEM certificate chain (leaf first, e.g. `fullchain.pem`).
+    pub cert: std::path::PathBuf,
+    /// PEM private key (PKCS#8, PKCS#1 or SEC1).
+    pub key: std::path::PathBuf,
+    /// PEM CA bundle for client certificates (mutual TLS). When set, clients are asked for a
+    /// certificate and any certificate they present must chain to this CA.
+    #[serde(default)]
+    pub client_ca: Option<std::path::PathBuf>,
+    /// Reject clients without a valid certificate (requires `client_ca`).
+    #[serde(default)]
+    pub require_client_cert: bool,
+}
+
 fn default_mqtt_port() -> u16 {
     1883
 }
@@ -172,6 +189,11 @@ fn default_smtp_security() -> String {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub listen: SocketAddr,
+    /// Serve HTTPS on `listen`. Without it the listener is plain HTTP.
+    pub tls: Option<ServerTlsConfig>,
+    /// Plain HTTP on `listen` is intentional: a reverse proxy in front terminates TLS.
+    /// Only silences the startup warning; it changes nothing else.
+    pub behind_tls_proxy: bool,
     /// Base URL devices use to reach this ACS (file downloads, USP).
     pub public_url: String,
     pub database_url: String,
@@ -201,6 +223,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             listen: SocketAddr::from(([0, 0, 0, 0], 8080)),
+            tls: None,
+            behind_tls_proxy: false,
             public_url: "http://localhost:8080".into(),
             database_url: "postgres://ferroacs:ferroacs@localhost:5433/ferroacs".into(),
             db_max_connections: 32,
@@ -228,6 +252,11 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Browsers reach this server over HTTPS, so cookies get the `Secure` attribute.
+    pub fn secure_cookies(&self) -> bool {
+        self.tls.is_some() || self.behind_tls_proxy
+    }
+
     pub fn load(path: Option<&Path>) -> anyhow::Result<Self> {
         let mut cfg: Self = match path {
             Some(p) => toml::from_str(&std::fs::read_to_string(p)?)?,
@@ -242,6 +271,31 @@ impl Config {
         }
         if let Ok(k) = std::env::var("FERROACS_SECRET_KEY") {
             cfg.secret_key = k;
+        }
+        match (
+            std::env::var_os("FERROACS_TLS_CERT"),
+            std::env::var_os("FERROACS_TLS_KEY"),
+        ) {
+            (Some(cert), Some(key)) => {
+                let prev = cfg.tls.take();
+                cfg.tls = Some(ServerTlsConfig {
+                    cert: cert.into(),
+                    key: key.into(),
+                    client_ca: prev.as_ref().and_then(|t| t.client_ca.clone()),
+                    require_client_cert: prev.is_some_and(|t| t.require_client_cert),
+                });
+            }
+            (None, None) => {}
+            _ => anyhow::bail!("FERROACS_TLS_CERT and FERROACS_TLS_KEY must be set together"),
+        }
+        if let Ok(v) = std::env::var("FERROACS_BEHIND_TLS_PROXY") {
+            cfg.behind_tls_proxy = matches!(v.as_str(), "1" | "true" | "yes");
+        }
+        if let Some(tls) = &cfg.tls
+            && tls.require_client_cert
+            && tls.client_ca.is_none()
+        {
+            anyhow::bail!("tls.require_client_cert needs tls.client_ca");
         }
         if let Err(e) = ferroacs_model::ids::EndpointId::try_from(cfg.usp.endpoint_id.as_str()) {
             anyhow::bail!("usp.endpoint_id: {e}");

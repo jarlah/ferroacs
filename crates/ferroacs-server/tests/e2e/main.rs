@@ -15,4 +15,5 @@ mod cwmp;
 mod jobs;
 mod ops;
 mod syslog;
+mod tls;
 mod usp;

@@ -1,4 +1,5 @@
-# Local development config (`just run` / `just dev`). Not for production: fixed secret, no CPE auth.
+# Local development config (`just run` / `just dev`). Not for production: fixed secret, no CPE auth,
+# plain HTTP (the server logs an INSECURE warning at startup; that is expected here).
 listen = "127.0.0.1:8081"
 public_url = "http://127.0.0.1:8081"
 database_url = "postgres://ferroacs:ferroacs@localhost:5433/ferroacs_dev"

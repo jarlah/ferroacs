@@ -83,6 +83,8 @@ docker compose exec ferroacs ferroacs-sim load \
   --devices 50 --rate 25 --duration 3
 ```
 
+> The compose setup serves plain HTTP and logs an `INSECURE` warning at startup: fine for trying it
+> out locally, not for real networks (see [TLS](#configuration--endpoints) below).
 > Change `FERROACS_SECRET_KEY` and `FERROACS_ADMIN_PASSWORD` in [`docker-compose.yml`](docker-compose.yml)
 > and review [`SECURITY.md`](SECURITY.md) before exposing to production networks.
 > Override ports with `FERROACS_HTTP_PORT`, `FERROACS_MQTT_PORT`, `FERROACS_STUN_PORT`,
@@ -136,8 +138,15 @@ ferroacs device commands 00D09E-SimGW-0001
 Minimal `ferroacs.toml`:
 
 ```toml
-listen = "0.0.0.0:8080"
+listen = "0.0.0.0:8443"
 public_url = "https://acs.example.com"   # reachable by devices for /files and /uploads
+
+[tls]                                    # HTTPS for CWMP, USP WebSocket, API and UI
+cert = "/etc/ferroacs/fullchain.pem"     # or FERROACS_TLS_CERT / FERROACS_TLS_KEY
+key = "/etc/ferroacs/privkey.pem"
+# client_ca = "/etc/ferroacs/clients-ca.pem"   # optional mTLS
+# require_client_cert = true
+# Using a TLS reverse proxy instead? Drop [tls] and set: behind_tls_proxy = true
 
 [cwmp]
 auth = "digest"                          # none | basic | digest
@@ -179,6 +188,13 @@ from = "acs@example.com"
 | `GET /metrics` | Prometheus metrics (optional `metrics_token` bearer auth) |
 | `UDP 3478` | STUN server (TR-111) |
 | `UDP 514` | Syslog receiver |
+
+**TLS.** One listener serves every HTTP endpoint above, so a single `[tls]` section (or one reverse
+proxy) covers CWMP, USP WebSocket (`wss://…/usp`), file transfers, the API and the UI. Without TLS
+and without `behind_tls_proxy = true`, ferroacs logs an `INSECURE` warning at startup; running
+like that outside a lab is at your own risk. Session cookies get `Secure` whenever either is set.
+With mTLS (`client_ca`) every presented client certificate must chain to that CA;
+`require_client_cert = true` turns away clients that present none.
 
 For **scale-out**, run N nodes with the same `secret_key` behind an L4/L7 load balancer. Background
 workers (jobs, connection-request queue, triggers, maintenance) coordinate through PostgreSQL leases

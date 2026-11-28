@@ -1257,8 +1257,13 @@ async fn login(State(st): S, Json(l): Json<LoginInput>) -> Result<Response, ApiE
         uuid::Uuid::new_v4().simple()
     );
     users::create_session(&st.pool, user.id, &secret, time::Duration::hours(12)).await?;
+    let secure = if st.config.secure_cookies() {
+        "; Secure"
+    } else {
+        ""
+    };
     let cookie = format!(
-        "{}={secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200",
+        "{}={secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200{secure}",
         super::UI_COOKIE
     );
     Ok((
@@ -1283,8 +1288,13 @@ async fn logout(State(st): S, headers: axum::http::HeaderMap) -> Result<Response
     if let Some(s) = secret {
         users::delete_session(&st.pool, &s).await?;
     }
+    let secure = if st.config.secure_cookies() {
+        "; Secure"
+    } else {
+        ""
+    };
     let cookie = format!(
-        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}",
         super::UI_COOKIE
     );
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())

@@ -26,7 +26,7 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let config = Config::load(args.config.as_deref())?;
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
-    tracing::info!(listen = %config.listen, "ferroacs-server starting");
+    tracing::info!(listen = %config.listen, tls = config.tls.is_some(), "ferroacs-server starting");
     ferroacs_server::serve(config, listener, async {
         let _ = tokio::signal::ctrl_c().await;
     })
