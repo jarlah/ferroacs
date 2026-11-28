@@ -1,0 +1,338 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id: JobId\", unit_type_id AS \"unit_type_id: UnitTypeId\", group_id AS \"group_id: GroupId\",\n                      name AS \"name: JobName\", description, kind, action_class, status, file_id AS \"file_id: FileId\",\n                      params AS \"params: Json<Values>\", stop_rules, unconfirmed_timeout_secs,\n                      depends_on AS \"depends_on: JobId\", repeat_count, repeat_interval_secs,\n                      stages AS \"stages: Json<Vec<Stage>>\", current_stage, stage_filled_at, stage_limit,\n                      started_count, completed_ok, confirmed_failed, unconfirmed_failed, paused_reason,\n                      created_at, started_at, completed_at\n               FROM jobs WHERE status = 'started' ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: JobId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "unit_type_id: UnitTypeId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "unit_type_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "group_id: GroupId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "group_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "name: JobName",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "action_class",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "action_class"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "file_id: FileId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "file_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "params: Json<Values>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "params"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "stop_rules",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "stop_rules"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "unconfirmed_timeout_secs",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "unconfirmed_timeout_secs"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "depends_on: JobId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "depends_on"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "repeat_count",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "repeat_count"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "repeat_interval_secs",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "repeat_interval_secs"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "stages: Json<Vec<Stage>>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "stages"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "current_stage",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "current_stage"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "stage_filled_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "stage_filled_at"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "stage_limit",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "stage_limit"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "started_count",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "started_count"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "completed_ok",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "completed_ok"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "confirmed_failed",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "confirmed_failed"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "unconfirmed_failed",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "unconfirmed_failed"
+          }
+        }
+      },
+      {
+        "ordinal": 23,
+        "name": "paused_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "paused_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 24,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 25,
+        "name": "started_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "ordinal": 26,
+        "name": "completed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "completed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "c689cf69b823f4b6fae660bcc0661ed83444a56a2a044d94a3cf7c39e19ef314"
+}

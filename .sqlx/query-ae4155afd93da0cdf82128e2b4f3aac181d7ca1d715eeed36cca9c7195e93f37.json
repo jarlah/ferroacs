@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM job_devices WHERE job_id = $1 AND status IN ('confirmed_failed', 'unconfirmed_failed')\n           RETURNING device_id AS \"d: DeviceId\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "d: DeviceId",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "job_devices",
+            "name": "device_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ae4155afd93da0cdf82128e2b4f3aac181d7ca1d715eeed36cca9c7195e93f37"
+}

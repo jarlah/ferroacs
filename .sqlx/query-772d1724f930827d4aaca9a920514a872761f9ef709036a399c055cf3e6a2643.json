@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET job_history = $2, current_job = CASE WHEN $3 THEN NULL ELSE current_job END\n             WHERE device_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "772d1724f930827d4aaca9a920514a872761f9ef709036a399c055cf3e6a2643"
+}

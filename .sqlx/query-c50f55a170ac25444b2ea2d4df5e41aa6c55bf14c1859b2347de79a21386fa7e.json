@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs SET status = 'paused', paused_reason = $2 WHERE id = $1 AND status = 'started'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c50f55a170ac25444b2ea2d4df5e41aa6c55bf14c1859b2347de79a21386fa7e"
+}

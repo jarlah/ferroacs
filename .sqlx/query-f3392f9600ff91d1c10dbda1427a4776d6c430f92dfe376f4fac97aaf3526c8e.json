@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT jd.job_id AS \"job_id: JobId\", jd.device_id AS \"device_id: DeviceId\"\n           FROM job_devices jd JOIN jobs j ON j.id = jd.job_id\n           WHERE jd.status = 'started' AND jd.started_at + make_interval(secs => j.unconfirmed_timeout_secs) < $1\n           LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "job_id: JobId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "job_devices",
+            "name": "job_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "device_id: DeviceId",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "job_devices",
+            "name": "device_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "f3392f9600ff91d1c10dbda1427a4776d6c430f92dfe376f4fac97aaf3526c8e"
+}

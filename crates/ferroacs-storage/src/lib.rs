@@ -7,8 +7,11 @@
 pub mod devices;
 pub mod error;
 pub mod events;
+pub mod files;
 pub mod groups;
 pub mod jobs;
+pub mod jobs_admin;
+pub mod leases;
 pub mod profiles;
 pub mod sessions;
 pub mod unit_types;

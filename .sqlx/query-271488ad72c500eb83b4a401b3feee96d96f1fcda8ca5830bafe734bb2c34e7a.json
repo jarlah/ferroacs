@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO files (unit_type_id, name, kind, version, description, target_name, content, size, sha256, owner)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id AS \"id: FileId\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: FileId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "files",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Bytea",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "271488ad72c500eb83b4a401b3feee96d96f1fcda8ca5830bafe734bb2c34e7a"
+}

@@ -105,7 +105,7 @@ async fn handle_inner(
     match Incoming::classify(env.body) {
         Err(e) => Ok((StatusCode::BAD_REQUEST, e.to_string()).into_response()),
         Ok(Incoming::Inform(inform)) => {
-            if let Some(challenge) = authenticate(state, headers).await? {
+            if let Some(challenge) = authenticate(state, headers, "POST").await? {
                 return Ok(challenge);
             }
             on_inform(state, version, request_id, *inform, client_ip).await
@@ -267,7 +267,11 @@ fn record_cpe_request(data: &mut Data, req: &session::CpeRequest) {
 }
 
 /// Returns a challenge response if the request is not authenticated.
-async fn authenticate(state: &AppState, headers: &HeaderMap) -> anyhow::Result<Option<Response>> {
+pub(crate) async fn authenticate(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &str,
+) -> anyhow::Result<Option<Response>> {
     let cfg = &state.config.cwmp;
     if cfg.auth == AuthMode::None {
         return Ok(None);
@@ -311,7 +315,7 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> anyhow::Result<O
     let Some(secret) = secret else {
         return Ok(Some(challenge(false)));
     };
-    match auth::verify(&creds, &secret, &cfg.realm, "POST", key, now) {
+    match auth::verify(&creds, &secret, &cfg.realm, method, key, now) {
         auth::Verdict::Ok => Ok(None),
         auth::Verdict::Stale => Ok(Some(challenge(true))),
         auth::Verdict::Denied => Ok(Some(challenge(false))),

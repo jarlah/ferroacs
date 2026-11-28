@@ -508,6 +508,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferroacs-jobs"
+version = "0.1.0"
+dependencies = [
+ "ferroacs-model",
+ "ferroacs-storage",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "ferroacs-model"
 version = "0.1.0"
 dependencies = [
@@ -531,6 +545,7 @@ dependencies = [
  "bytes",
  "clap",
  "ferroacs-cwmp",
+ "ferroacs-jobs",
  "ferroacs-model",
  "ferroacs-sim",
  "ferroacs-storage",

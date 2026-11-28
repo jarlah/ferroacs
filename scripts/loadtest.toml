@@ -1,0 +1,20 @@
+listen = "127.0.0.1:18080"
+public_url = "http://127.0.0.1:18080"
+database_url = "postgres://ferroacs:ferroacs@localhost:5433/ferroacs_load"
+db_max_connections = 64
+secret_key = "loadtest-secret-key-0123456789"
+workers = false
+
+[cwmp]
+auth = "none"
+
+[provisioning]
+registration = "discovery"
+
+[stun]
+enabled = false
+listen = "127.0.0.1:13478"
+
+[syslog]
+enabled = false
+listen = "127.0.0.1:15514"

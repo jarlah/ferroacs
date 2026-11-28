@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs SET status = $2, paused_reason = $3,\n                started_at = CASE WHEN $2 = 'started' THEN COALESCE(started_at, now()) ELSE started_at END,\n                completed_at = CASE WHEN $2 = 'completed' THEN now() ELSE completed_at END\n         WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "85712f420db40a1f382c064e646d54f84bb34593cea3864a420a8736a8cafaf8"
+}

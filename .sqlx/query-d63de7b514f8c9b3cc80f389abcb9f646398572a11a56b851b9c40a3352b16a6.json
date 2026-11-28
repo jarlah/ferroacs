@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET job_history = job_history - $2::text WHERE device_id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d63de7b514f8c9b3cc80f389abcb9f646398572a11a56b851b9c40a3352b16a6"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE leases SET expires_at = '-infinity' WHERE name = $1 AND holder = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4a1fef8c5e2867551bf561dd48075f040327fb8e46690e3fa9e2354d42934e4d"
+}

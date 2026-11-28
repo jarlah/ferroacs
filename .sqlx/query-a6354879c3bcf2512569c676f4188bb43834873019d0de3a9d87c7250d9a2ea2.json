@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE leases SET holder = $2, expires_at = now() + make_interval(secs => $3), last_run_at = now()\n         WHERE name = $1 AND (expires_at < now() OR holder = $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a6354879c3bcf2512569c676f4188bb43834873019d0de3a9d87c7250d9a2ea2"
+}

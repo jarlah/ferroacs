@@ -4,6 +4,7 @@
 pub mod app;
 pub mod config;
 pub mod cwmp;
+pub mod files;
 pub mod health;
 pub mod memo;
 pub mod provisioning;
@@ -23,6 +24,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/cwmp", post(cwmp::handle))
         .route("/tr069", post(cwmp::handle))
+        .route("/files/{id}/{name}", get(files::download))
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
         .layer(axum::extract::DefaultBodyLimit::max(limit))
@@ -41,11 +43,24 @@ pub async fn serve_with_pool(
         .clone()
         .unwrap_or_else(|| format!("node-{}", uuid::Uuid::new_v4().simple()));
     let state = AppState::new(pool, config, node_id);
+    spawn_workers(&state);
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await?;
     Ok(())
+}
+
+/// Starts background workers on this node (all nodes may run them; leases pick one).
+pub fn spawn_workers(state: &AppState) {
+    if !state.config.workers {
+        return;
+    }
+    tokio::spawn(ferroacs_jobs::run(
+        state.pool.clone(),
+        state.node_id.clone(),
+        std::time::Duration::from_secs(10),
+    ));
 }
 
 /// Connects to the database, migrates, and serves until `shutdown` resolves.
@@ -59,10 +74,14 @@ pub async fn serve(
         .node_id
         .clone()
         .unwrap_or_else(|| format!("node-{}", uuid::Uuid::new_v4().simple()));
-    let state = AppState::new(pool, config, node_id);
-    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await?;
-    Ok(())
+    serve_with_pool(
+        pool,
+        Config {
+            node_id: Some(node_id),
+            ..config
+        },
+        listener,
+        shutdown,
+    )
+    .await
 }

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs j SET\n            started_count = c.total, completed_ok = c.ok, confirmed_failed = c.cf, unconfirmed_failed = c.uf\n         FROM (SELECT count(*) AS total,\n                      count(*) FILTER (WHERE status = 'completed_ok') AS ok,\n                      count(*) FILTER (WHERE status = 'confirmed_failed') AS cf,\n                      count(*) FILTER (WHERE status = 'unconfirmed_failed') AS uf\n               FROM job_devices WHERE job_id = $1) c\n         WHERE j.id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "29e3c45da276363d4e3b607ee173bd2baa878676fee30560b8890a05e3367166"
+}
