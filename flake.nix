@@ -47,6 +47,7 @@
       default = pkgs.mkShell {
         buildInputs = with pkgs; [
           git
+          git-cliff
           rustToolchain
           cargo-leptos
           sqlx-cli

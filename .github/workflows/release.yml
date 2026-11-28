@@ -25,6 +25,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Resolve release tag
         id: meta
         run: |
@@ -61,7 +66,37 @@ jobs:
           tar -C dist -czf "dist/$STAGE.tar.gz" "$STAGE"
           (cd dist && sha256sum "$STAGE.tar.gz" > SHA256SUMS.txt)
 
-      - name: Upload GitHub Release
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        run: |
+          python3 - "${{ steps.meta.outputs.tag }}" <<'PY'
+          import os, pathlib, re, sys
+          tag = sys.argv[1]
+          version = tag.lstrip("v")
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf'(?m)^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|^\[[^\]]+\]:|\Z)', text, re.S)
+          has_notes = bool(m and m.group(1).strip())
+          if has_notes:
+              pathlib.Path("dist/RELEASE_NOTES.md").write_text(m.group(1).strip() + "\n", encoding="utf-8")
+              print("Extracted notes from CHANGELOG.md")
+          else:
+              print("No matching CHANGELOG.md section; falling back to GitHub auto-generated notes")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"has_notes={'true' if has_notes else 'false'}\n")
+          PY
+
+      - name: Upload GitHub Release (with CHANGELOG.md notes)
+        if: steps.notes.outputs.has_notes == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          body_path: dist/RELEASE_NOTES.md
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+
+      - name: Upload GitHub Release (auto-generated notes fallback)
+        if: steps.notes.outputs.has_notes != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
@@ -76,6 +111,11 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
 
       - uses: docker/setup-buildx-action@v3
 

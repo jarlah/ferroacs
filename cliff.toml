@@ -1,0 +1,77 @@
+# git-cliff configuration for ferroacs
+#
+# Supports Conventional Commits (`feat(scope): ...`, `fix!: ...`, `perf: ...`, etc.)
+# while keeping non-conventional / legacy commits via fallback parsers.
+#
+# Preview upcoming release notes:
+#   just changelog
+#   git-cliff --unreleased
+
+[changelog]
+header = """
+# Changelog
+
+All notable changes to **ferroacs** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+"""
+body = """
+{%- if version -%}
+## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{%- else -%}
+## [Unreleased]
+{%- endif -%}
+{%- for group, commits in commits | group_by(attribute="group") %}
+
+### {{ group | striptags | trim }}
+{% for commit in commits -%}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}\
+{% if commit.breaking %}[**breaking**] {% endif %}\
+{{ commit.message | upper_first }} ([`{{ commit.id | truncate(length=7, end="") }}`](https://github.com/jarlah/ferroacs/commit/{{ commit.id }}))
+{% endfor -%}
+{%- endfor %}
+"""
+trim = true
+footer = ""
+
+[git]
+# Parse Conventional Commits when present...
+conventional_commits = true
+# ...and keep older / non-conventional commits instead of dropping them.
+filter_unconventional = false
+split_commits = false
+protect_breaking_commits = true
+filter_commits = true
+topo_order = false
+sort_commits = "newest"
+tag_pattern = "v[0-9].*"
+
+commit_preprocessors = [
+  { pattern = '\r\n', replace = "\n" },
+]
+
+commit_parsers = [
+  # Skip release bookkeeping commits
+  { message = "^Release v[0-9]", skip = true },
+  { message = "^chore\\(release\\):", skip = true },
+
+  # Conventional Commits
+  { message = "^feat", group = "<!-- 0 -->Added" },
+  { message = "^fix", group = "<!-- 2 -->Fixed" },
+  { message = "^perf", group = "<!-- 3 -->Performance" },
+  { message = "^security", group = "<!-- 4 -->Security" },
+  { message = "^doc", group = "<!-- 5 -->Documentation" },
+  { message = "^(refactor|style|test|build|ci|chore|revert)", group = "<!-- 1 -->Changed" },
+
+  # Fallbacks for non-conventional / legacy commits
+  { message = "^(?i)(add|implement|introduce|support|create)\\b", group = "<!-- 0 -->Added" },
+  { message = "^(?i)(fix|resolve|repair|patch|prevent)\\b", group = "<!-- 2 -->Fixed" },
+  { message = "^(?i)(perf|optimiz|speed)\\b", group = "<!-- 3 -->Performance" },
+  { message = "^(?i)(sec|security)\\b", group = "<!-- 4 -->Security" },
+  { message = "^(?i)(docs?|readme)\\b", group = "<!-- 5 -->Documentation" },
+
+  # Catch-all so no commit is silently dropped
+  { message = ".*", group = "<!-- 1 -->Changed" },
+]

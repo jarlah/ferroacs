@@ -102,3 +102,12 @@ interop: db-up
 loadtest devices="1000000" rate="116" burst="1160" duration="300": db-up
     cargo build --release -p ferroacs-server -p ferroacs-sim
     ./scripts/loadtest.sh {{devices}} {{rate}} {{burst}} {{duration}}
+
+# Preview unreleased changelog entries using git-cliff
+changelog:
+    git-cliff --unreleased --strip header
+
+# Cut a release: bump version, update CHANGELOG.md, commit, tag, and push
+# Examples: `just release 0.1.0 --dry-run`, `just release 0.1.0 --edit`
+release version *flags:
+    ./scripts/release.sh {{version}} {{flags}}
