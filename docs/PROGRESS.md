@@ -12,7 +12,8 @@ When the definition of done is met: create a **private** GitHub repository `ferr
 (`gh repo create ferroacs --private --source . --push`), push, then verify with
 `gh repo view --json visibility` and, if it is not PRIVATE, immediately run
 `gh repo edit --visibility private --accept-visibility-change-consequences`.
-Until then: local commits only.
+Done 2026-11-28: https://github.com/jarlah/ferroacs (PRIVATE, verified). Push after each
+milestone with `git push`; re-check visibility with `gh repo view --json visibility`.
 
 ## Done
 - Step 0: reference repos cloned, skeleton (flake, toolchain, .envrc) recreated, `nix develop` verified
@@ -54,7 +55,6 @@ Last fix: SD-30 (USP firmware verification race). Test settle window widened for
 6. Load test script + docs/PERFORMANCE.md (10M-equivalent rate, 10x burst, 1M single node).
 7. cargo-deny config, README (self-hosting), interop suite (obuspa, SimulaTR69) in flake.
 8. Update PARITY.md statuses (most of §1–§8 rows are now implemented; mark ✅ with tests).
-9. Final: private GitHub repo push (see top).
 
 ## Decisions log
 - ADR-0016: version-keyed memo for unit type snapshots.
