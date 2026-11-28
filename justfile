@@ -45,9 +45,28 @@ db-reset: db-up
     sqlx database create
     sqlx migrate run --source {{migrations}}
 
-# Run the server with the Leptos UI (watch mode)
-dev: db-up
-    cargo leptos watch
+# Create the `ferroacs_dev` database used by `just run` / `just dev` (separate from tests)
+dev-db: db-up
+    @psql -U postgres -d postgres -tAc "select 1 from pg_database where datname='ferroacs_dev'" | grep -q 1 \
+      || createdb -U postgres -O ferroacs ferroacs_dev
+
+# Wipe the dev database (devices, users, jobs); the next `just run` starts fresh
+dev-reset: db-up
+    dropdb -U postgres --if-exists --force ferroacs_dev
+
+# Build and run the server + UI locally on http://127.0.0.1:8081 (login admin / admin-dev)
+run: dev-db
+    cargo leptos build
+    @echo "ferroacs on http://127.0.0.1:8081  (user admin, password admin-dev; CPEs: http://127.0.0.1:8081/cwmp)"
+    FERROACS_ADMIN_PASSWORD=admin-dev ./target/debug/ferroacs-server --config config/dev.toml
+
+# Like `run`, but rebuilds and restarts on every source change
+dev: dev-db
+    FERROACS_CONFIG=config/dev.toml FERROACS_ADMIN_PASSWORD=admin-dev cargo leptos watch
+
+# Simulate `n` TR-069 devices against a running local server (`just run` in another terminal)
+seed n="50":
+    cargo run -q --release -p ferroacs-sim -- load --acs http://127.0.0.1:8081/cwmp --devices {{n}} --rate 50 --duration 3
 
 # Build the server + UI in release mode
 build:

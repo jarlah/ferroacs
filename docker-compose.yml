@@ -1,0 +1,46 @@
+# ferroacs + TimescaleDB + mosquitto.  `docker compose up -d`, then open http://localhost:8080
+# (user `admin`, password from FERROACS_ADMIN_PASSWORD below). CPEs: http://<host>:8080/cwmp
+# with digest credentials acs/acs (config/docker.toml). USP agents: ws://<host>:8080/usp or MQTT.
+# Host ports can be changed without editing this file, e.g. `FERROACS_HTTP_PORT=8090 docker compose up -d`.
+services:
+  db:
+    image: timescale/timescaledb:latest-pg17
+    environment:
+      POSTGRES_USER: ferroacs
+      POSTGRES_PASSWORD: ferroacs
+      POSTGRES_DB: ferroacs
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ferroacs -d ferroacs"]
+      interval: 5s
+      retries: 20
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    volumes:
+      - ./docker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    ports:
+      - "${FERROACS_MQTT_PORT:-1883}:1883"
+
+  ferroacs:
+    build: .
+    image: ferroacs:latest
+    depends_on:
+      db:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+    environment:
+      FERROACS_DATABASE_URL: postgres://ferroacs:ferroacs@db:5432/ferroacs
+      # Change both for anything beyond a local trial.
+      FERROACS_SECRET_KEY: change-me-to-a-long-random-string
+      FERROACS_ADMIN_PASSWORD: admin-password
+    ports:
+      - "${FERROACS_HTTP_PORT:-8080}:8080"
+      - "${FERROACS_STUN_PORT:-3478}:3478/udp"
+      - "${FERROACS_SYSLOG_PORT:-514}:5514/udp"
+    restart: unless-stopped
+
+volumes:
+  db:

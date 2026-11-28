@@ -1,6 +1,8 @@
 //! ferroacs web UI. Rendered on the server (`ssr`) and hydrated in the browser (`hydrate`);
 //! data comes from server functions that call `ferroacs-storage` with the caller's identity.
 
+// Deeply nested view types exceed the default limit in release (wasm) builds.
+#![recursion_limit = "512"]
 // Leptos components take props by value and use `Default::default()` navigate options.
 #![allow(clippy::needless_pass_by_value, clippy::default_trait_access)]
 // The `#[server]` macro generates async client stubs without awaits.

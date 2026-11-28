@@ -25,6 +25,29 @@ Broadband Forum specifications before anything was carried over.
 
 More in [docs/screenshots](docs/screenshots/README.md): responsive layouts for phone, tablet and desktop, in light and dark themes.
 
+## Quick start with Docker
+
+```bash
+docker compose up -d        # ferroacs + TimescaleDB + mosquitto
+```
+
+Open http://localhost:8080 and sign in as `admin` / `admin-password`. Point CPEs at
+`http://<host>:8080/cwmp` with digest credentials `acs` / `acs`; USP agents use
+`ws://<host>:8080/usp` or MQTT on port 1883. Unknown devices are registered automatically
+(discovery mode). Settings live in [`config/docker.toml`](config/docker.toml); change
+`FERROACS_SECRET_KEY` and `FERROACS_ADMIN_PASSWORD` in `docker-compose.yml` before exposing it.
+
+Try it with simulated devices:
+
+```bash
+docker compose exec ferroacs ferroacs-sim load --acs http://127.0.0.1:8080/cwmp \
+  --username acs --password acs --devices 50 --rate 25 --duration 3
+```
+
+Port 8080 taken? `FERROACS_HTTP_PORT=8090 docker compose up -d` (also `FERROACS_MQTT_PORT`,
+`FERROACS_STUN_PORT`, `FERROACS_SYSLOG_PORT`). `docker compose down` stops it; add `-v` to also
+delete the database.
+
 ## Self-hosting
 
 You need PostgreSQL 15+ with the **TimescaleDB** extension. The Community edition enables
@@ -101,6 +124,10 @@ mosquitto, protoc, …).
 
 ```bash
 nix develop        # or: direnv allow
+just run           # build + run server and UI on http://127.0.0.1:8081 (admin / admin-dev)
+just seed 50       # in another terminal: 50 simulated TR-069 devices against it
+just dev           # like `run`, but rebuilds on every change
+just dev-reset     # wipe the dev database (`ferroacs_dev`, separate from the test database)
 just db-up         # project-local Postgres on port 5433 (data in .pgdata/)
 just check         # fmt, clippy -D warnings, tests, sqlx prepare --check, cargo deny
 cargo nextest run --workspace

@@ -1,0 +1,21 @@
+# Local development config (`just run` / `just dev`). Not for production: fixed secret, no CPE auth.
+listen = "127.0.0.1:8081"
+public_url = "http://127.0.0.1:8081"
+database_url = "postgres://ferroacs:ferroacs@localhost:5433/ferroacs_dev"
+secret_key = "dev-only-secret-key-change-me"
+ui_site_root = "target/site"
+workers = true
+
+[cwmp]
+auth = "none"
+
+[provisioning]
+registration = "discovery"
+
+[stun]
+enabled = true
+listen = "127.0.0.1:13478"
+
+[syslog]
+enabled = true
+listen = "127.0.0.1:15514"

@@ -1,0 +1,32 @@
+# Config baked into the Docker image. Secrets and the database URL come from the environment
+# (FERROACS_SECRET_KEY, FERROACS_DATABASE_URL, FERROACS_ADMIN_PASSWORD), see docker-compose.yml.
+listen = "0.0.0.0:8080"
+public_url = "http://localhost:8080"
+ui_site_root = "/app/site"
+spool_dir = "/app/spool"
+workers = true
+
+[cwmp]
+auth = "digest"
+username = "acs"
+password = "acs"
+
+[provisioning]
+registration = "discovery"
+
+[stun]
+enabled = true
+listen = "0.0.0.0:3478"
+
+[syslog]
+enabled = true
+listen = "0.0.0.0:5514"
+
+[usp]
+endpoint_id = "proto::ferroacs"
+websocket = true
+
+[usp.mqtt]
+host = "mosquitto"
+port = 1883
+topic = "usp/controller/ferroacs"
