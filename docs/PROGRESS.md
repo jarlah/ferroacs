@@ -43,8 +43,8 @@ Implemented and tested (104 tests, `cargo nextest run --workspace`):
 - USP: vendored 1.5 protos, record/msg codec, typestate round, WebSocket + MQTT MTPs,
   subscriptions, discovery, Set/Operate mapping, firmware via FirmwareImage Download(),
   outbox for cross-node WebSocket delivery; sim agent over WS and MQTT; e2e for both.
-Last fix: SD-30 (USP firmware verification race). Test settle window widened for
-`e2e_usp` (it was flaky only under full-suite load) — re-run the suite ~5x to confirm.
+Last fix: SD-30 (USP firmware verification race). Re-ran the full workspace suite 5× back-to-back
+with zero flakes.
 
 ## Next
 All definition-of-done items in `docs/PARITY.md` are ✅ (0 🟡, 0 ⬜ remaining).
@@ -56,8 +56,10 @@ Done (2026-11-28):
   `e2e_admin`, Docker compose + `just run`.
 - Interop suite (`just interop`): SimulaTR69 (CWMP: discovery with digest auth, read, SPV after
   connection request, reboot confirmed by BOOT, firmware download job with `TransferComplete` and
-  version update to `2.0.0`), OB-USP-Agent over WebSocket (onboarding, discovery, Set), and
-  OB-USP-Agent over MQTT 5 via `mosquitto` (onboarding, discovery, Set).
+  version update to `2.0.0`), OB-USP-Agent over WebSocket (onboarding, discovery, Set, and
+  `FirmwareImage.2.Download()` via `tests/interop/obuspa_fw_plugin.c` verified after `OperationComplete`
+  + reboot + `Boot!` — caught and fixed missing live `SoftwareVersion` read when `Boot!` carries an
+  empty `ParameterMap`), and OB-USP-Agent over MQTT 5 via `mosquitto` (onboarding, discovery, Set).
 - MQTT over TLS + mTLS (`[usp.mqtt.tls]` via `rustls` 0.23 + `tokio-rustls` loopback bridge, keeping
   `cargo deny check` green without `rumqttc`'s older `rustls-webpki`/`rustls-pemfile`; tested in
   `e2e_usp::usp_over_mqtt_tls` against a real mTLS `mosquitto` broker).

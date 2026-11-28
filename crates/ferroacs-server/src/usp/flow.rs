@@ -493,6 +493,7 @@ async fn advance(
                     paths: vec![
                         "Device.LocalAgent.Subscription.".into(),
                         "Device.LocalAgent.Controller.".into(),
+                        "Device.DeviceInfo.SoftwareVersion".into(),
                     ],
                 };
                 return send(state, r, &req).await;
@@ -502,6 +503,13 @@ async fn advance(
                     Outcome::Ok(Resp::Get { values, .. }) => values,
                     _ => Vec::new(),
                 };
+                if let Some((_, sw)) = values
+                    .iter()
+                    .find(|(p, v)| p == "Device.DeviceInfo.SoftwareVersion" && !v.is_empty())
+                    && let Ok(ver) = SoftwareVersion::try_from(sw.as_str())
+                {
+                    r.data.facts.reported.software_version = Some(ver);
+                }
                 // Our subscriptions existed before and are gone now: the agent was factory reset
                 // (its own Boot! had no subscriber to reach). That is TR-069 BOOTSTRAP evidence.
                 let before = devices::load_params(&state.pool, &device).await?;
@@ -548,39 +556,77 @@ async fn advance(
                     return send(state, r, &add_sub(next)).await;
                 }
             }
-            (Phase::Plan, _) => match provisioning::read_plan(state, &p, &r.data.facts).await? {
-                ReadPlan::Nothing => return decide(state, r, p).await,
-                ReadPlan::Values { paths } => {
-                    r.data.phase = Phase::Reading { read_all: false };
-                    let paths = paths.iter().map(|x| x.as_str().to_owned()).collect();
-                    return send(state, r, &Request::Get { paths }).await;
+            (Phase::Plan, _) => {
+                // Agents whose Boot! ParameterMap is empty (OB-USP-Agent default) do not push
+                // SoftwareVersion in Boot!, so read it live before verifying a firmware upgrade.
+                let need_sw = r.data.facts.reported.software_version.is_none()
+                    && (r.data.facts.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            ferroacs_model::job::DeviceEvent::Boot
+                                | ferroacs_model::job::DeviceEvent::Bootstrap
+                        )
+                    }) || p
+                        .bundle
+                        .current_job
+                        .as_ref()
+                        .is_some_and(|j| j.kind == JobKind::Software));
+                match provisioning::read_plan(state, &p, &r.data.facts).await? {
+                    ReadPlan::Nothing if need_sw => {
+                        r.data.phase = Phase::Reading { read_all: false };
+                        return send(
+                            state,
+                            r,
+                            &Request::Get {
+                                paths: vec!["Device.DeviceInfo.SoftwareVersion".into()],
+                            },
+                        )
+                        .await;
+                    }
+                    ReadPlan::Nothing => return decide(state, r, p).await,
+                    ReadPlan::Values { paths } => {
+                        r.data.phase = Phase::Reading { read_all: false };
+                        let mut paths: Vec<String> =
+                            paths.iter().map(|x| x.as_str().to_owned()).collect();
+                        let sw = "Device.DeviceInfo.SoftwareVersion";
+                        if need_sw && !paths.iter().any(|x| x == sw) {
+                            paths.push(sw.into());
+                        }
+                        return send(state, r, &Request::Get { paths }).await;
+                    }
+                    ReadPlan::ReadAll { .. } => {
+                        r.data.phase = Phase::Reading { read_all: true };
+                        return send(
+                            state,
+                            r,
+                            &Request::Get {
+                                paths: vec!["Device.".into()],
+                            },
+                        )
+                        .await;
+                    }
+                    ReadPlan::Discover { .. } => {
+                        r.data.phase = Phase::DiscoverNames;
+                        return send(
+                            state,
+                            r,
+                            &Request::GetSupportedDm {
+                                paths: vec!["Device.".into()],
+                            },
+                        )
+                        .await;
+                    }
                 }
-                ReadPlan::ReadAll { .. } => {
-                    r.data.phase = Phase::Reading { read_all: true };
-                    return send(
-                        state,
-                        r,
-                        &Request::Get {
-                            paths: vec!["Device.".into()],
-                        },
-                    )
-                    .await;
-                }
-                ReadPlan::Discover { .. } => {
-                    r.data.phase = Phase::DiscoverNames;
-                    return send(
-                        state,
-                        r,
-                        &Request::GetSupportedDm {
-                            paths: vec!["Device.".into()],
-                        },
-                    )
-                    .await;
-                }
-            },
+            }
             (Phase::Reading { read_all }, Some(o)) => {
                 match o {
                     Outcome::Ok(Resp::Get { values, errors }) => {
+                        if let Some((_, sw)) = values.iter().find(|(p, v)| {
+                            p == "Device.DeviceInfo.SoftwareVersion" && !v.is_empty()
+                        }) && let Ok(ver) = SoftwareVersion::try_from(sw.as_str())
+                        {
+                            r.data.facts.reported.software_version = Some(ver);
+                        }
                         if read_all {
                             merge_fresh(state, &device, &["Device."], &values, &[]).await?;
                         } else {

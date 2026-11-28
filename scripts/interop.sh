@@ -13,7 +13,13 @@ API=http://127.0.0.1:18091
 PASS=interop-admin
 CLI() { ./target/debug/ferroacs --url $API --user admin --password $PASS --json "$@"; }
 PIDS=()
-cleanup() { for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done; }
+cleanup() {
+  rm -f "$OUT/obuspa-ws.db" 2>/dev/null || true
+  for p in "${PIDS[@]}"; do
+    pkill -P "$p" 2>/dev/null || true
+    kill "$p" 2>/dev/null || true
+  done
+}
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; echo "--- logs in $OUT/"; exit 1; }
 ok() { echo "  ok: $*"; }
@@ -25,9 +31,15 @@ wait_for() {
   fail "$d (after ${t}s)"
 }
 
-OBUSPA=$(nix build --no-link --print-out-paths .#obuspa)/bin/obuspa
+OBUSPA_PKG=$(nix build --no-link --print-out-paths .#obuspa)
+OBUSPA=$OBUSPA_PKG/bin/obuspa
 SIMULA=$(nix build --no-link --print-out-paths .#simulatr69)/bin/simulatr69
 cargo build -q -p ferroacs-server -p ferroacs-cli
+
+# Compile the FirmwareImage.{i}.Download() vendor plugin for OB-USP-Agent.
+cc -shared -fPIC -O2 -Wall -Wextra -DENABLE_UDS \
+  -I"$OBUSPA_PKG/include/obuspa/include" $(pkg-config --cflags openssl) \
+  tests/interop/obuspa_fw_plugin.c -o "$OUT/obuspa_fw_plugin.so" -lpthread
 
 cat > "$OUT/mosquitto.conf" <<CONF
 listener 18891 127.0.0.1
@@ -92,7 +104,19 @@ CLI device kick $DEV > /dev/null
 wait_for 60 "firmware download completed and verified (2.0.0)" '[ "$(CLI job show "$JOB_ID" | jq -r ".counters.completed_ok")" = 1 ] && [ "$(CLI device show $DEV | jq -r ".summary.software_version")" = 2.0.0 ]'
 
 echo "== USP: OB-USP-Agent over WebSocket"
-"$OBUSPA" -p -v 3 -i lo -s "$OUT/obuspa-ws.sock" -r tests/interop/obuspa-factory-reset.txt -f "$OUT/obuspa-ws.db" > "$OUT/obuspa-ws.log" 2>&1 &
+echo "1.0.0" > "$OUT/obuspa-fw-version.txt"
+# Run obuspa in a restart loop so Reboot() / AutoActivate firmware upgrades actually reboot it
+# with its persisted DB (keeping subscriptions and reporting the new SoftwareVersion in Boot!).
+(
+  export OBUSPA_FW_STATE="$OUT/obuspa-fw-version.txt"
+  "$OBUSPA" -p -v 3 -i lo -x "$OUT/obuspa_fw_plugin.so" -s "$OUT/obuspa-ws.sock" \
+    -r tests/interop/obuspa-factory-reset.txt -f "$OUT/obuspa-ws.db" >> "$OUT/obuspa-ws.log" 2>&1 || true
+  while [ -f "$OUT/obuspa-ws.db" ]; do
+    sleep 1
+    "$OBUSPA" -p -v 3 -i lo -x "$OUT/obuspa_fw_plugin.so" -s "$OUT/obuspa-ws.sock" \
+      -f "$OUT/obuspa-ws.db" >> "$OUT/obuspa-ws.log" 2>&1 || break
+  done
+) &
 PIDS+=($!)
 wait_for 60 "USP/WS agent registered" 'CLI device list | jq -e ".[] | select(.protocol == \"usp\")"'
 UDEV=$(CLI device list | jq -r '.[] | select(.protocol == "usp") | .device_id' | head -1)
@@ -102,6 +126,32 @@ UPROFILE=$(CLI profile list "$UUT" | jq -r '.[0].id')
 CLI profile set-param "$UPROFILE" Device.LocalAgent.Controller.1.PeriodicNotifInterval 7200 --type unsignedInt > /dev/null
 CLI device kick "$UDEV" > /dev/null
 wait_for 60 "USP/WS Set applied by the agent" '[ "$(param "$UDEV" Device.LocalAgent.Controller.1.PeriodicNotifInterval)" = 7200 ]'
+
+# USP firmware download via Operate Device.DeviceInfo.FirmwareImage.2.Download() (ADR-0007, SD-30).
+printf 'FERROACS-USP-FW:2.0.0\n' > "$OUT/obuspa-fw-2.0.0.bin"
+UFW_ID=$(CLI file upload "$UUT" "$OUT/obuspa-fw-2.0.0.bin" --kind firmware --version 2.0.0 | jq -r '.id')
+UGRP_ID=$(CLI group create "$UUT" all | jq -r '.id')
+cat > "$OUT/usp-fw-job.json" <<JSON
+{
+  "name": "interop-usp-fw",
+  "description": "",
+  "group_id": $UGRP_ID,
+  "kind": "software",
+  "class": null,
+  "file_id": $UFW_ID,
+  "params": {},
+  "stop_rules": "",
+  "unconfirmed_timeout_secs": 600,
+  "depends_on": null,
+  "repeat_count": null,
+  "repeat_interval_secs": null,
+  "stages": []
+}
+JSON
+UJOB_ID=$(CLI job create "$UUT" "$OUT/usp-fw-job.json" | jq -r '.id')
+CLI job start "$UJOB_ID" > /dev/null
+CLI device kick "$UDEV" > /dev/null
+wait_for 60 "USP firmware download completed and verified after reboot (2.0.0)" '[ "$(CLI job show "$UJOB_ID" | jq -r ".counters.completed_ok")" = 1 ] && [ "$(CLI device show "$UDEV" | jq -r ".summary.software_version")" = 2.0.0 ]'
 
 echo "== USP: OB-USP-Agent over MQTT 5"
 "$OBUSPA" -p -v 3 -i lo -s "$OUT/obuspa-mqtt.sock" -r tests/interop/obuspa-mqtt-factory-reset.txt -f "$OUT/obuspa-mqtt.db" > "$OUT/obuspa-mqtt.log" 2>&1 &
