@@ -85,6 +85,29 @@ pub async fn snapshot_counts(pool: &PgPool) -> StorageResult<(u64, u64)> {
     Ok((devices, rows))
 }
 
+/// Deletes completed jobs older than `retention_days` (J-18, FreeACS `DeleteOldJobs`), skipping
+/// any job still referenced as a dependency by a non-completed job. Returns rows deleted.
+pub async fn delete_old_jobs(pool: &PgPool, retention_days: u32) -> StorageResult<u64> {
+    if retention_days == 0 {
+        return Ok(0);
+    }
+    let days = i32::try_from(retention_days).unwrap_or(i32::MAX);
+    Ok(sqlx::query!(
+        "DELETE FROM jobs j
+         WHERE j.status = 'completed'
+           AND j.completed_at IS NOT NULL
+           AND j.completed_at < now() - make_interval(days => $1)
+           AND NOT EXISTS (
+               SELECT 1 FROM jobs dep
+               WHERE dep.depends_on = j.id AND dep.status <> 'completed'
+           )",
+        days
+    )
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
 /// Vacuums the high-churn session tables (seconds apart, faster than autovacuum's naptime).
 pub async fn vacuum_session_tables(pool: &PgPool) -> StorageResult<()> {
     // VACUUM cannot run inside a transaction block; a plain pooled execute is outside one.

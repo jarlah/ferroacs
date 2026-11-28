@@ -92,10 +92,16 @@ pub async fn tick(pool: &PgPool, now: OffsetDateTime) -> StorageResult<TickRepor
     report.jobs = jobs.len();
     for job in &jobs {
         if job.kind == JobKind::Kick {
-            // KICK jobs push connection requests to every device of the group (J-14).
-            report.kicks_enqueued +=
-                ferroacs_storage::cr_queue::enqueue_kick_job(pool, job.id, job.group_id, now)
-                    .await?;
+            // KICK jobs push connection requests to every device of the group (J-14, C-07).
+            report.kicks_enqueued += ferroacs_storage::cr_queue::enqueue_kick_job(
+                pool,
+                job.id,
+                job.group_id,
+                job.repeat_count,
+                job.repeat_interval_secs,
+                now,
+            )
+            .await?;
             continue;
         }
         if let Some(reason) = stop_rules(pool, job, now).await? {

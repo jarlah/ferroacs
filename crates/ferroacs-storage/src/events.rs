@@ -65,6 +65,29 @@ pub async fn session_log<'e, E: Executor<'e, Database = Postgres>>(
     Ok(())
 }
 
+/// Recent raw protocol exchanges captured for a device in debug mode (P-21), newest first.
+pub async fn session_logs(
+    pool: &sqlx::PgPool,
+    device: &DeviceId,
+    limit: i64,
+) -> StorageResult<Vec<ferroacs_model::api::SessionLogEntry>> {
+    Ok(sqlx::query!(
+        "SELECT time, direction, body FROM session_log
+         WHERE device_id = $1 ORDER BY time DESC LIMIT $2",
+        device as &DeviceId,
+        limit.clamp(1, 2000),
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|r| ferroacs_model::api::SessionLogEntry {
+        time: r.time,
+        direction: r.direction,
+        body: r.body,
+    })
+    .collect())
+}
+
 /// Numeric samples of always-read parameters (R-06).
 pub async fn param_samples<'e, E: Executor<'e, Database = Postgres>>(
     ex: E,

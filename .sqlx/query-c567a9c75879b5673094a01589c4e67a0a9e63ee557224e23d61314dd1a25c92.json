@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM devices WHERE device_id = $1 AND debug_until > now()) AS \"debug!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "debug!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c567a9c75879b5673094a01589c4e67a0a9e63ee557224e23d61314dd1a25c92"
+}

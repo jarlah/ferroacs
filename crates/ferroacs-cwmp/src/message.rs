@@ -806,9 +806,21 @@ fn string_array(out: &mut String, wrapper: &str, item_type: &str, items: &[&str]
     let _ = write!(out, "</{wrapper}>");
 }
 
-/// Serialises an envelope.
-#[allow(clippy::too_many_lines)]
+/// Wire-format quirks applied when serialising an ACS envelope.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WriteOptions {
+    /// Emit `<NextLevel>0</NextLevel>` / `1` instead of `false` / `true` (`next_level_0_in_gpn`).
+    pub next_level_numeric: bool,
+}
+
+/// Serialises an envelope with default options.
 pub fn write(env: &Envelope) -> String {
+    write_with(env, WriteOptions::default())
+}
+
+/// Serialises an envelope with explicit wire options.
+#[allow(clippy::too_many_lines)]
+pub fn write_with(env: &Envelope, opts: WriteOptions) -> String {
     let mut o = String::with_capacity(1024);
     let _ = write!(
         o,
@@ -846,7 +858,7 @@ pub fn write(env: &Envelope) -> String {
         }
         body => {
             let _ = write!(o, "<cwmp:{name}>");
-            write_body(&mut o, body);
+            write_body(&mut o, body, opts);
             let _ = write!(o, "</cwmp:{name}>");
         }
     }
@@ -855,7 +867,7 @@ pub fn write(env: &Envelope) -> String {
 }
 
 #[allow(clippy::too_many_lines)]
-fn write_body(o: &mut String, body: &Body) {
+fn write_body(o: &mut String, body: &Body, opts: WriteOptions) {
     match body {
         Body::Inform(i) => {
             o.push_str("<DeviceId>");
@@ -933,7 +945,13 @@ fn write_body(o: &mut String, body: &Body) {
                 "ParameterPath",
                 path.as_ref().map_or("", ObjectPath::as_str),
             );
-            el(o, "NextLevel", if *next_level { "true" } else { "false" });
+            let nl = match (*next_level, opts.next_level_numeric) {
+                (true, true) => "1",
+                (false, true) => "0",
+                (true, false) => "true",
+                (false, false) => "false",
+            };
+            el(o, "NextLevel", nl);
         }
         Body::SetParameterValues { values, key } => {
             pvs_list(
@@ -1047,5 +1065,37 @@ mod tests {
         let xml = write(&env);
         let back = parse(&xml, false).unwrap();
         assert_eq!(back, env);
+    }
+
+    #[test]
+    fn next_level_numeric_quirk() {
+        let make = |next_level| Envelope {
+            version: CwmpVersion::V1_2,
+            header: Header::default(),
+            body: Body::GetParameterNames {
+                path: Some(ObjectPath::try_from("Device.").unwrap()),
+                next_level,
+            },
+            warnings: vec![],
+        };
+        assert!(write(&make(false)).contains("<NextLevel>false</NextLevel>"));
+        assert!(
+            write_with(
+                &make(false),
+                WriteOptions {
+                    next_level_numeric: true
+                }
+            )
+            .contains("<NextLevel>0</NextLevel>")
+        );
+        assert!(
+            write_with(
+                &make(true),
+                WriteOptions {
+                    next_level_numeric: true
+                }
+            )
+            .contains("<NextLevel>1</NextLevel>")
+        );
     }
 }

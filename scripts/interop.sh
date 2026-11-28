@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Interop suite (ADR-0015): independent implementations against a real ferroacs server.
 #   CWMP: SimulaTR69 (Go CPE simulator), digest auth, discovery, profile value, connection
-#         request (kick), reboot.
-#   USP:  OB-USP-Agent (BBF reference agent) over WebSocket: onboarding, discovery, Set.
+#         request (kick), reboot, firmware download job (TransferComplete + version update).
+#   USP:  OB-USP-Agent (BBF reference agent) over WebSocket AND over MQTT 5 (mosquitto):
+#         onboarding, discovery, Set.
 # Run from the dev shell: `just interop` (builds the two clients from flake.nix).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,6 +29,14 @@ OBUSPA=$(nix build --no-link --print-out-paths .#obuspa)/bin/obuspa
 SIMULA=$(nix build --no-link --print-out-paths .#simulatr69)/bin/simulatr69
 cargo build -q -p ferroacs-server -p ferroacs-cli
 
+cat > "$OUT/mosquitto.conf" <<CONF
+listener 18891 127.0.0.1
+allow_anonymous true
+CONF
+mosquitto -c "$OUT/mosquitto.conf" > "$OUT/mosquitto.log" 2>&1 &
+PIDS+=($!)
+wait_for 15 "mosquitto broker ready on 18891" 'bash -c "exec 3<>/dev/tcp/127.0.0.1/18891"'
+
 psql -U postgres -d postgres -qc "DROP DATABASE IF EXISTS $DB WITH (FORCE)"
 createdb -U postgres -O ferroacs $DB
 FERROACS_ADMIN_PASSWORD=$PASS RUST_LOG=info,sqlx=warn \
@@ -38,7 +47,7 @@ wait_for 60 "ferroacs ready" 'curl -fs $API/readyz'
 echo "== CWMP: SimulaTR69"
 SERIAL_NUMBER=INTEROP0001 DATAMODEL_PATH=tests/interop/simulatr69-tr181.csv STATE_PATH="$OUT/simula-state.json" \
 ACS_URL=$API/cwmp ACS_AUTH=digest ACS_USERNAME=acs ACS_PASSWORD=acs-interop \
-API_HOST=127.0.0.1 API_PORT=17547 CR_UDP=false REBOOT_DELAY=1s INFORM_INTERVAL=1h LOG_LEVEL=debug \
+API_HOST=127.0.0.1 API_PORT=17547 CR_UDP=false REBOOT_DELAY=1s UPGRADE_DELAY=1s INFORM_INTERVAL=1h LOG_LEVEL=debug \
   "$SIMULA" > "$OUT/simulatr69.log" 2>&1 &
 PIDS+=($!)
 DEV=00D09F-SimulaGW-INTEROP0001
@@ -56,16 +65,52 @@ CLI device reboot $DEV > /dev/null
 CLI device kick $DEV > /dev/null
 wait_for 60 "reboot executed and confirmed by a BOOT inform" 'grep -q "1 BOOT" "$OUT/simulatr69.log" && [ -z "$(CLI device show $DEV | jq -r "..|.pending_action? // empty")" ]'
 
+# Firmware download job: SimulaTR69 fetches JSON {"version":"2.0.0"} from /files, upgrades and sends TransferComplete.
+echo '{"version":"2.0.0"}' > "$OUT/fw-2.0.0.json"
+FW_ID=$(CLI file upload "$UT" "$OUT/fw-2.0.0.json" --kind firmware --version 2.0.0 | jq -r '.id')
+GRP_ID=$(CLI group create "$UT" all | jq -r '.id')
+cat > "$OUT/fw-job.json" <<JSON
+{
+  "name": "interop-fw",
+  "description": "",
+  "group_id": $GRP_ID,
+  "kind": "software",
+  "class": null,
+  "file_id": $FW_ID,
+  "params": {},
+  "stop_rules": "",
+  "unconfirmed_timeout_secs": 600,
+  "depends_on": null,
+  "repeat_count": null,
+  "repeat_interval_secs": null,
+  "stages": []
+}
+JSON
+JOB_ID=$(CLI job create "$UT" "$OUT/fw-job.json" | jq -r '.id')
+CLI job start "$JOB_ID" > /dev/null
+CLI device kick $DEV > /dev/null
+wait_for 60 "firmware download completed and verified (2.0.0)" '[ "$(CLI job show "$JOB_ID" | jq -r ".counters.completed_ok")" = 1 ] && [ "$(CLI device show $DEV | jq -r ".summary.software_version")" = 2.0.0 ]'
+
 echo "== USP: OB-USP-Agent over WebSocket"
-"$OBUSPA" -p -v 3 -i lo -s "$OUT/obuspa.sock" -r tests/interop/obuspa-factory-reset.txt -f "$OUT/obuspa.db" > "$OUT/obuspa.log" 2>&1 &
+"$OBUSPA" -p -v 3 -i lo -s "$OUT/obuspa-ws.sock" -r tests/interop/obuspa-factory-reset.txt -f "$OUT/obuspa-ws.db" > "$OUT/obuspa-ws.log" 2>&1 &
 PIDS+=($!)
-wait_for 60 "USP agent registered" 'CLI device list | jq -e ".[] | select(.protocol == \"usp\")"'
+wait_for 60 "USP/WS agent registered" 'CLI device list | jq -e ".[] | select(.protocol == \"usp\")"'
 UDEV=$(CLI device list | jq -r '.[] | select(.protocol == "usp") | .device_id' | head -1)
-wait_for 60 "data model discovered (DeviceInfo.SoftwareVersion)" 'CLI device params "$UDEV" | grep -q Device.DeviceInfo.SoftwareVersion'
+wait_for 60 "WS data model discovered (DeviceInfo.SoftwareVersion)" 'CLI device params "$UDEV" | grep -q Device.DeviceInfo.SoftwareVersion'
 UUT=$(CLI device show "$UDEV" | jq -r '[..|.unit_type_id? // empty][0]')
 UPROFILE=$(CLI profile list "$UUT" | jq -r '.[0].id')
 CLI profile set-param "$UPROFILE" Device.LocalAgent.Controller.1.PeriodicNotifInterval 7200 --type unsignedInt > /dev/null
 CLI device kick "$UDEV" > /dev/null
-wait_for 60 "USP Set applied by the agent" '[ "$(param "$UDEV" Device.LocalAgent.Controller.1.PeriodicNotifInterval)" = 7200 ]'
+wait_for 60 "USP/WS Set applied by the agent" '[ "$(param "$UDEV" Device.LocalAgent.Controller.1.PeriodicNotifInterval)" = 7200 ]'
+
+echo "== USP: OB-USP-Agent over MQTT 5"
+"$OBUSPA" -p -v 3 -i lo -s "$OUT/obuspa-mqtt.sock" -r tests/interop/obuspa-mqtt-factory-reset.txt -f "$OUT/obuspa-mqtt.db" > "$OUT/obuspa-mqtt.log" 2>&1 &
+PIDS+=($!)
+MDEV=os::00D09E-INTEROPMQTT1
+wait_for 60 "USP/MQTT agent registered ($MDEV)" 'CLI device show "$MDEV"'
+wait_for 60 "MQTT data model discovered (DeviceInfo.SoftwareVersion)" 'CLI device params "$MDEV" | grep -q Device.DeviceInfo.SoftwareVersion'
+CLI device set-param "$MDEV" Device.LocalAgent.Controller.1.PeriodicNotifInterval 3600 --type unsignedInt > /dev/null
+CLI device kick "$MDEV" > /dev/null
+wait_for 60 "USP/MQTT Set applied by the agent" '[ "$(param "$MDEV" Device.LocalAgent.Controller.1.PeriodicNotifInterval)" = 3600 ]'
 
 echo "interop: all checks passed"

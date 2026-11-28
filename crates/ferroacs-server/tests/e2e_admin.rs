@@ -262,13 +262,84 @@ async fn admin_operations(pool: PgPool) {
     )
     .await;
 
-    // D-13: export carries parameters, profiles and groups.
+    // D-15: set multiple overrides, then clear all with `DELETE /devices/{dev}/overrides/*`.
+    for (path, val) in [
+        ("Device.Time.NTPServer1", "ntp1.test"),
+        ("Device.WiFi.SSID.1.SSID", "override-ssid"),
+    ] {
+        let (s, v) = api
+            .send(
+                reqwest::Method::PUT,
+                &format!("/devices/{dev}/overrides/{path}"),
+                Some(json!({"t": "string", "v": val})),
+            )
+            .await;
+        assert!(s.is_success(), "PUT override {path}: {s} {v}");
+    }
+    let d = api.get(&format!("/devices/{dev}")).await;
+    assert_eq!(
+        d["overrides"].as_object().map(serde_json::Map::len),
+        Some(2)
+    );
+    let (s, _) = api
+        .send(
+            reqwest::Method::DELETE,
+            &format!("/devices/{dev}/overrides/*"),
+            None,
+        )
+        .await;
+    assert!(s.is_success());
+    let d = api.get(&format!("/devices/{dev}")).await;
+    assert_eq!(
+        d["overrides"].as_object().map(serde_json::Map::len),
+        Some(0)
+    );
+
+    // D-13: export carries parameters, quirks, profiles and parent/child groups; import clones it.
+    let (s, _) = api
+        .send(
+            reqwest::Method::PUT,
+            &format!("/unit-types/{ut}/quirks"),
+            Some(
+                json!({"quirks": ["xml_char_filter", "next_level_0_in_gpn"], "version_quirks": {}}),
+            ),
+        )
+        .await;
+    assert!(s.is_success());
+    api.post(
+        &format!("/unit-types/{ut}/groups"),
+        json!({"name": "child", "description": "", "parent_id": g, "profile_id": gold, "filter": []}),
+    )
+    .await;
     let export = api.get(&format!("/unit-types/{ut}/export")).await;
     let e = export.to_string();
     assert!(
         e.contains("gold") && e.contains("\"all\"") && e.contains("Device."),
         "{e}"
     );
+    let imported = api
+        .post("/unit-types/import?name=SimGW-Clone", export)
+        .await;
+    let clone_id = find(&imported, "id").and_then(Value::as_i64).unwrap();
+    assert_ne!(clone_id, ut);
+    let clone_ut = api.get(&format!("/unit-types/{clone_id}")).await;
+    assert_eq!(find(&clone_ut, "name"), Some(&json!("SimGW-Clone")));
+    assert!(clone_ut["quirks"].to_string().contains("xml_char_filter"));
+    let clone_groups = api.get(&format!("/unit-types/{clone_id}/groups")).await;
+    let cg = clone_groups.as_array().unwrap();
+    assert_eq!(cg.len(), 2, "{cg:?}");
+    let child_group = cg.iter().find(|x| x["name"] == "child").unwrap();
+    assert!(child_group["parent_id"].as_i64().is_some());
+    assert!(child_group["profile_id"].as_i64().is_some());
+    // Clean up clone so cascade delete check below sees 0 devices cleanly.
+    let (s, _) = api
+        .send(
+            reqwest::Method::DELETE,
+            &format!("/unit-types/{clone_id}"),
+            None,
+        )
+        .await;
+    assert!(s.is_success());
 
     // D-14: delete refuses while devices exist, cascade removes everything.
     let (s, _) = api

@@ -109,6 +109,7 @@ pub enum Quirk {
     /// Do not ask for `DeviceInfo.VendorConfigFile.`.
     IgnoreVendorConfigFile,
     /// Send `<NextLevel>0</NextLevel>` instead of `false` in GetParameterNames.
+    #[serde(rename = "next_level_0_in_gpn")]
     NextLevel0InGpn,
     /// Rediscover the full parameter tree every session.
     UnitDiscovery,

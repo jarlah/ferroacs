@@ -53,6 +53,15 @@ pub struct Data {
     pub job_ok_on_success: bool,
     /// Snapshot loaded on Inform (saves a query on the empty POST).
     pub bundle: Option<Box<Bundle>>,
+    /// Per-device raw conversation log active for this session (P-21).
+    #[serde(default)]
+    pub debug: bool,
+    /// `xml_char_filter` quirk active for this session (P-20).
+    #[serde(default)]
+    pub xml_char_filter: bool,
+    /// `next_level_0_in_gpn` quirk active for this session (P-20).
+    #[serde(default)]
+    pub next_level_numeric: bool,
 }
 
 impl Data {
@@ -233,7 +242,7 @@ pub async fn step(
             run_decision(state, s, p).await
         }
         (Phase::Executing { action }, Some(r)) => {
-            on_action_result(&mut s.data, &action, r);
+            on_action_result(&mut s.data, &p, &action, r);
             next_action(state, s, &p).await
         }
         (phase, r) => {
@@ -254,6 +263,9 @@ async fn run_decision(
     let d = planned.decision;
     let data = &mut s.data;
     d.outcome.as_str().clone_into(&mut data.finish.outcome);
+    if !d.notes.is_empty() && data.finish.error.is_none() {
+        data.finish.error = Some(d.notes.join("; "));
+    }
     data.finish.clear_pending_action |= d.clear_pending_action;
     data.finish.samples = provisioning::always_read_samples(&p, &planned.params);
     data.finish.no_job_ran = planned.job.is_none();
@@ -279,7 +291,7 @@ async fn run_decision(
     next_action(state, s, &p).await
 }
 
-fn on_action_result(data: &mut Data, action: &Action, r: CpeResponse) {
+fn on_action_result(data: &mut Data, p: &Prepared, action: &Action, r: CpeResponse) {
     let fail = |data: &mut Data, msg: String| {
         tracing::warn!(device = %data.device_id, %msg, "action failed");
         if let Some((id, _)) = data.job {
@@ -298,6 +310,14 @@ fn on_action_result(data: &mut Data, action: &Action, r: CpeResponse) {
             data.finish.applied_values.extend(values.iter().cloned());
             if status == 1 {
                 tracing::info!(device = %data.device_id, "SPV status 1: applied after reboot (SD-08)");
+                if values.iter().any(|(path, _)| {
+                    p.unit_type
+                        .schema
+                        .get(path)
+                        .is_some_and(|d| d.flags.boot_required())
+                }) {
+                    data.finish.schedule_reboot = true;
+                }
             }
             if let Some(pii) = data.pending_pii.take() {
                 data.finish.periodic_interval = Some(pii);

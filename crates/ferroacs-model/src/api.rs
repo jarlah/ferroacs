@@ -145,6 +145,16 @@ pub struct Detail {
     pub periodic_interval: Option<i32>,
     pub connection_request_url: Option<String>,
     pub udp_connection_request_address: Option<String>,
+    #[serde(default)]
+    pub debug_until: Option<OffsetDateTime>,
+}
+
+/// One raw protocol exchange captured while `debug_until` is active (P-21).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLogEntry {
+    pub time: OffsetDateTime,
+    pub direction: String,
+    pub body: String,
 }
 
 /// A device to create (pre-provisioning via API, or auto-registration).
@@ -488,6 +498,16 @@ pub struct SeriesPoint {
 pub struct Count {
     pub key: String,
     pub value: i64,
+}
+
+/// Full unit-type bundle for export/import (D-13, FreeACS `unittypeexport` / `unittypeimport`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnitTypeExport {
+    pub unit_type: UnitType,
+    #[serde(default)]
+    pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
 }
 
 /// A server node and its last heartbeat (M-01, UI-17).

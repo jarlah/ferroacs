@@ -49,7 +49,14 @@ async fn scenario(pool: PgPool, server: &common::TestServer, agent: Agent, id: &
             .and_then(|v| v.parse().ok())
     );
 
-    // Provisioning a profile value on the next Periodic!.
+    // Provisioning a profile value on the next Periodic! (with P-21 debug conversation log on).
+    devices::set_debug_until(
+        &pool,
+        &dev,
+        Some(time::OffsetDateTime::now_utc() + time::Duration::minutes(5)),
+    )
+    .await
+    .unwrap();
     let ssid = ParameterPath::try_from("Device.WiFi.SSID.1.SSID").unwrap();
     profiles::set_param(&pool, b.profile_id, &ssid, &TypedValue::string("usp-ferro"))
         .await
@@ -60,6 +67,14 @@ async fn scenario(pool: PgPool, server: &common::TestServer, agent: Agent, id: &
         agent.value("Device.WiFi.SSID.1.SSID").as_deref(),
         Some("usp-ferro")
     );
+    let logs = ferroacs_storage::events::session_logs(&pool, &dev, 50)
+        .await
+        .unwrap();
+    assert!(
+        logs.iter().any(|l| l.direction == "in") && logs.iter().any(|l| l.direction == "out"),
+        "USP debug session_log must record both directions: {logs:?}"
+    );
+    devices::set_debug_until(&pool, &dev, None).await.unwrap();
 
     // Firmware job: Download() into the inactive image, OperationComplete, reboot, Boot!.
     let fw = files::create(
@@ -173,6 +188,7 @@ async fn usp_over_mqtt(pool: PgPool) {
         topic: "usp/controller/ferroacs".into(),
         username: None,
         password: None,
+        tls: None,
     });
     let server = common::start(pool.clone(), cfg).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -192,4 +208,174 @@ async fn usp_over_mqtt(pool: PgPool) {
     scenario(pool, &server, agent, "os::00D09E-MQ0001").await;
     let _ = broker.kill();
     let _ = broker.wait();
+}
+
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn usp_over_mqtt_tls(pool: PgPool) {
+    let tls_port = free_port();
+    let plain_port = free_port();
+    let dir = std::env::temp_dir().join(format!("ferroacs-mqtt-tls-{tls_port}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new("openssl")
+            .args(args)
+            .output()
+            .expect("openssl from nix shell");
+        assert!(
+            out.status.success(),
+            "openssl {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let ca_key = dir.join("ca.key");
+    let ca_crt = dir.join("ca.crt");
+    let srv_key = dir.join("srv.key");
+    let srv_csr = dir.join("srv.csr");
+    let srv_crt = dir.join("srv.crt");
+    let cli_key = dir.join("cli.key");
+    let cli_csr = dir.join("cli.csr");
+    let cli_crt = dir.join("cli.crt");
+    let ext = dir.join("ext.cnf");
+    std::fs::write(&ext, "subjectAltName=DNS:localhost,IP:127.0.0.1\n").unwrap();
+    // Self-signed CA, server cert (SAN=127.0.0.1/localhost), client cert for mTLS.
+    run(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        ca_key.to_str().unwrap(),
+        "-out",
+        ca_crt.to_str().unwrap(),
+        "-days",
+        "1",
+        "-subj",
+        "/CN=ferroacs-test-ca",
+    ]);
+    run(&[
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        srv_key.to_str().unwrap(),
+        "-out",
+        srv_csr.to_str().unwrap(),
+        "-subj",
+        "/CN=localhost",
+    ]);
+    run(&[
+        "x509",
+        "-req",
+        "-in",
+        srv_csr.to_str().unwrap(),
+        "-CA",
+        ca_crt.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
+        "-CAcreateserial",
+        "-out",
+        srv_crt.to_str().unwrap(),
+        "-days",
+        "1",
+        "-extfile",
+        ext.to_str().unwrap(),
+    ]);
+    run(&[
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        cli_key.to_str().unwrap(),
+        "-out",
+        cli_csr.to_str().unwrap(),
+        "-subj",
+        "/CN=ferroacs-controller",
+    ]);
+    run(&[
+        "x509",
+        "-req",
+        "-in",
+        cli_csr.to_str().unwrap(),
+        "-CA",
+        ca_crt.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
+        "-CAcreateserial",
+        "-out",
+        cli_crt.to_str().unwrap(),
+        "-days",
+        "1",
+    ]);
+
+    let conf = dir.join("mosquitto.conf");
+    std::fs::write(
+        &conf,
+        format!(
+            "per_listener_settings true\n\
+             listener {tls_port} 127.0.0.1\n\
+             allow_anonymous true\n\
+             cafile {}\n\
+             certfile {}\n\
+             keyfile {}\n\
+             require_certificate true\n\
+             listener {plain_port} 127.0.0.1\n\
+             allow_anonymous true\n",
+            ca_crt.display(),
+            srv_crt.display(),
+            srv_key.display()
+        ),
+    )
+    .unwrap();
+    let mut broker = std::process::Command::new("mosquitto")
+        .arg("-c")
+        .arg(&conf)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("mosquitto from the nix shell");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    let mut cfg = common::config();
+    cfg.usp.mqtt = Some(ferroacs_server::config::MqttConfig {
+        host: "127.0.0.1".into(),
+        port: tls_port,
+        topic: "usp/controller/ferroacs".into(),
+        username: None,
+        password: None,
+        tls: Some(ferroacs_server::config::MqttTlsConfig {
+            ca_cert: Some(ca_crt),
+            client_cert: Some(cli_crt),
+            client_key: Some(cli_key),
+            server_name: Some("localhost".into()),
+        }),
+    });
+    let server = common::start(pool.clone(), cfg).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let agent = Agent::start(
+        AgentConfig::new(
+            "MQTLS1",
+            Mtp::Mqtt {
+                host: "127.0.0.1".into(),
+                port: plain_port,
+                controller_topic: "usp/controller/ferroacs".into(),
+            },
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    scenario(pool, &server, agent, "os::00D09E-MQTLS1").await;
+    let _ = broker.kill();
+    let _ = broker.wait();
+    let _ = std::fs::remove_dir_all(&dir);
 }

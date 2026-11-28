@@ -491,6 +491,9 @@ pub struct Finish {
     /// tree would keep showing the old values (found by the SimulaTR69 interop test).
     #[serde(default)]
     pub applied_values: Vec<(ParameterPath, TypedValue)>,
+    /// Schedule a Reboot in the disruptive window (SPV status 1 on a B-flagged param, SD-08).
+    #[serde(default)]
+    pub schedule_reboot: bool,
 }
 
 /// Persists the session result in one transaction and deletes the session row.
@@ -542,6 +545,9 @@ pub async fn finalize(
             job_history: history,
             overrides: None,
             clear_pending_action: f.clear_pending_action,
+            set_pending_action: f
+                .schedule_reboot
+                .then_some(ferroacs_model::device::PendingAction::Reboot),
             clear_discover: f.clear_discover,
             in_disruptive_chain: f.no_job_ran.then_some(false),
         },

@@ -169,3 +169,87 @@ async fn maintenance_snapshots_counts_and_applies_retention(pool: PgPool) {
         .unwrap();
     assert_eq!(r2.snapshot, None);
 }
+
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn maintenance_deletes_old_completed_jobs(pool: PgPool) {
+    use ferroacs_model::ids::JobName;
+    use ferroacs_model::job::{JobKind, JobStatus};
+    use ferroacs_storage::jobs_admin::{self, JobInput};
+
+    let mut cfg = common::config();
+    cfg.job_retention_days = 30;
+    let server = common::start(pool.clone(), cfg).await;
+    common::cpe(&server, "J18A").session(&[]).await.unwrap();
+    let ut = unit_types::by_name(&pool, &UnitTypeName::try_from("SimGW").unwrap())
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let g = groups::create(
+        &pool,
+        ut,
+        &GroupInput {
+            name: GroupName::try_from("all-j18").unwrap(),
+            description: String::new(),
+            parent_id: None,
+            profile_id: None,
+            filter: GroupFilter::all(),
+        },
+    )
+    .await
+    .unwrap();
+    let mk = |name: &str| JobInput {
+        name: JobName::try_from(name).unwrap(),
+        description: String::new(),
+        group_id: g,
+        kind: JobKind::Restart,
+        class: None,
+        file_id: None,
+        params: std::collections::BTreeMap::default(),
+        stop_rules: "".parse().unwrap(),
+        unconfirmed_timeout_secs: 600,
+        depends_on: None,
+        repeat_count: None,
+        repeat_interval_secs: None,
+        stages: vec![],
+    };
+    let old_job = jobs_admin::create(&pool, ut, &mk("old-done"))
+        .await
+        .unwrap();
+    let fresh_job = jobs_admin::create(&pool, ut, &mk("fresh-done"))
+        .await
+        .unwrap();
+    let active_job = jobs_admin::create(&pool, ut, &mk("still-running"))
+        .await
+        .unwrap();
+    jobs_admin::set_status(&pool, old_job, JobStatus::Started, None)
+        .await
+        .unwrap();
+    jobs_admin::set_status(&pool, old_job, JobStatus::Completed, None)
+        .await
+        .unwrap();
+    jobs_admin::set_status(&pool, fresh_job, JobStatus::Started, None)
+        .await
+        .unwrap();
+    jobs_admin::set_status(&pool, fresh_job, JobStatus::Completed, None)
+        .await
+        .unwrap();
+    jobs_admin::set_status(&pool, active_job, JobStatus::Started, None)
+        .await
+        .unwrap();
+
+    // Backdate old_job's completed_at past the 30-day retention window (J-18).
+    sqlx::query("UPDATE jobs SET completed_at = now() - interval '45 days' WHERE id = $1")
+        .bind(old_job.get())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let r = ferroacs_server::maintenance::run_once(&server.state)
+        .await
+        .unwrap();
+    assert_eq!(r.jobs_deleted, 1, "{r:?}");
+    assert!(jobs_admin::get(&pool, old_job).await.is_err());
+    assert!(jobs_admin::get(&pool, fresh_job).await.is_ok());
+    assert!(jobs_admin::get(&pool, active_job).await.is_ok());
+}

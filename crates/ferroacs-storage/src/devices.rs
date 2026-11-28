@@ -299,6 +299,8 @@ pub struct SessionEnd {
     pub job_history: Option<JobHistory>,
     pub overrides: Option<Values>,
     pub clear_pending_action: bool,
+    /// Schedule a one-shot action (e.g. Reboot after SPV status 1 on a B-flagged param, SD-08).
+    pub set_pending_action: Option<PendingAction>,
     pub clear_discover: bool,
     pub in_disruptive_chain: Option<bool>,
 }
@@ -331,7 +333,11 @@ pub async fn end_session(
               current_job = CASE WHEN $12 THEN $13 ELSE current_job END,
               job_history = COALESCE($14, job_history),
               overrides = COALESCE($15, overrides),
-              pending_action = CASE WHEN $16 THEN NULL ELSE pending_action END,
+              pending_action = CASE
+                  WHEN $19::text IS NOT NULL THEN $19
+                  WHEN $16 THEN NULL
+                  ELSE pending_action
+              END,
               discover_requested = CASE WHEN $17 THEN false ELSE discover_requested END,
               in_disruptive_chain = COALESCE($18, in_disruptive_chain),
               updated_at = now()
@@ -357,6 +363,7 @@ pub async fn end_session(
         e.clear_pending_action,
         e.clear_discover,
         e.in_disruptive_chain,
+        e.set_pending_action.map(PendingAction::as_str),
     )
     .execute(&mut **tx)
     .await?;
@@ -729,7 +736,7 @@ pub async fn detail(pool: &PgPool, id: &DeviceId) -> StorageResult<Detail> {
                   params AS "params: Json<ParameterTree>", overrides AS "overrides: Json<Values>", provisioning_mode,
                   pending_action, current_job AS "current_job: Json<CurrentJob>", job_history AS "job_history: Json<JobHistory>",
                   comment, inspection_message, first_seen_at, periodic_interval, connection_request_url,
-                  udp_connection_request_address
+                  udp_connection_request_address, debug_until
            FROM devices WHERE device_id = $1"#,
         id as &DeviceId
     )
@@ -760,7 +767,38 @@ pub async fn detail(pool: &PgPool, id: &DeviceId) -> StorageResult<Detail> {
         periodic_interval: r.periodic_interval,
         connection_request_url: r.connection_request_url,
         udp_connection_request_address: r.udp_connection_request_address,
+        debug_until: r.debug_until,
     })
+}
+
+/// Enables or disables per-device raw conversation logging until `until` (P-21).
+pub async fn set_debug_until(
+    pool: &PgPool,
+    id: &DeviceId,
+    until: Option<OffsetDateTime>,
+) -> StorageResult<()> {
+    let n = sqlx::query!(
+        "UPDATE devices SET debug_until = $2, updated_at = now() WHERE device_id = $1",
+        id as &DeviceId,
+        until,
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if n == 0 {
+        return Err(StorageError::NotFound("device"));
+    }
+    Ok(())
+}
+
+/// Whether raw conversation logging is currently active for this device (P-21).
+pub async fn is_debug(pool: &PgPool, id: &DeviceId) -> StorageResult<bool> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM devices WHERE device_id = $1 AND debug_until > now()) AS "debug!""#,
+        id as &DeviceId,
+    )
+    .fetch_one(pool)
+    .await?)
 }
 
 pub async fn set_override(
@@ -835,6 +873,28 @@ pub async fn set_comment(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Distinct non-empty values reported for `path` across all devices of a unit type (D-04
+/// `generate-enum`).
+pub async fn distinct_param_values(
+    pool: &PgPool,
+    unit_type: UnitTypeId,
+    path: &ParameterPath,
+) -> StorageResult<Vec<String>> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT DISTINCT params -> $2 ->> 'v' AS "v!"
+           FROM devices
+           WHERE unit_type_id = $1
+             AND params ? $2
+             AND coalesce(params -> $2 ->> 'v', '') <> ''
+           ORDER BY 1
+           LIMIT 1000"#,
+        unit_type as UnitTypeId,
+        path.as_str(),
+    )
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Deletes all devices of a profile (FreeACS `delallunits`).

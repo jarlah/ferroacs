@@ -25,3 +25,8 @@ listen = "127.0.0.1:15515"
 [usp]
 endpoint_id = "proto::ferroacs"
 websocket = true
+
+[usp.mqtt]
+host = "127.0.0.1"
+port = 18891
+topic = "usp/controller/ferroacs"

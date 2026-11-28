@@ -36,6 +36,7 @@ struct Pending {
     bootstrap: bool,
     reboot_key: Option<CommandKey>,
     transfer: Option<(CommandKey, u32)>,
+    new_sw: Option<String>,
 }
 
 /// Simulator knobs.
@@ -53,6 +54,12 @@ pub struct CpeConfig {
     pub extra_params: usize,
     /// Fail downloads with this fault code (0 = succeed).
     pub download_fault: u32,
+    /// Status returned in `SetParameterValuesResponse` (0 = applied, 1 = applied after reboot).
+    pub spv_status: u32,
+    /// When true, `Download` holds its `TransferComplete` until cleared (for testing SD-19 / J-17).
+    pub defer_transfer_complete: bool,
+    /// When true, `SetParameterValues` does not update `ParameterKey` (for testing `Quirk::ParameterKey`).
+    pub ignore_parameter_key: bool,
 }
 
 impl CpeConfig {
@@ -68,6 +75,9 @@ impl CpeConfig {
             version: CwmpVersion::V1_4,
             extra_params: 0,
             download_fault: 0,
+            spv_status: 0,
+            defer_transfer_complete: false,
+            ignore_parameter_key: false,
         })
     }
 }
@@ -84,6 +94,8 @@ pub struct SessionStats {
 pub struct Cpe {
     pub cfg: CpeConfig,
     pub params: BTreeMap<ParameterPath, SimParam>,
+    /// FileType of the most recent `Download` RPC received.
+    pub last_download_file_type: Option<ferroacs_cwmp::message::FileType>,
     initial: BTreeMap<ParameterPath, SimParam>,
     pending: Pending,
     http: reqwest::Client,
@@ -230,6 +242,7 @@ impl Cpe {
         Ok(Self {
             initial: params.clone(),
             params,
+            last_download_file_type: None,
             cfg,
             pending: Pending {
                 bootstrap: true,
@@ -324,13 +337,18 @@ impl Cpe {
 
     fn inform(&mut self, extra: &[EventCode]) -> anyhow::Result<Envelope> {
         let mut events = Vec::new();
+        if !self.cfg.defer_transfer_complete
+            && let Some(v) = self.pending.new_sw.take()
+        {
+            self.set("Device.DeviceInfo.SoftwareVersion", &v);
+        }
         if self.pending.bootstrap {
             events.push(Event {
                 code: EventCode::Bootstrap,
                 command_key: None,
             });
         }
-        if self.pending.boot {
+        if self.pending.boot && !self.cfg.defer_transfer_complete {
             events.push(Event {
                 code: EventCode::Boot,
                 command_key: None,
@@ -342,7 +360,9 @@ impl Cpe {
                 command_key: Some(k.clone()),
             });
         }
-        if let Some((k, _)) = &self.pending.transfer {
+        if !self.cfg.defer_transfer_complete
+            && let Some((k, _)) = &self.pending.transfer
+        {
             events.push(Event {
                 code: EventCode::TransferComplete,
                 command_key: None,
@@ -493,7 +513,15 @@ impl Cpe {
             Some(Body::InformResponse { .. }) => {}
             other => bail!("expected InformResponse, got {other:?}"),
         }
-        let pending = std::mem::take(&mut self.pending);
+        let pending = if self.cfg.defer_transfer_complete {
+            let mut p = std::mem::take(&mut self.pending);
+            self.pending.transfer = p.transfer.take();
+            self.pending.boot = p.boot;
+            self.pending.new_sw = p.new_sw.take();
+            p
+        } else {
+            std::mem::take(&mut self.pending)
+        };
         // CPE requests: TransferComplete for a finished download.
         if let Some((ck, fault)) = pending.transfer {
             let tc = self.envelope(
@@ -622,10 +650,15 @@ impl Cpe {
                         v.value().clone_into(&mut e.value);
                     }
                 }
-                self.set("Device.ManagementServer.ParameterKey", key.as_str());
-                Body::SetParameterValuesResponse { status: 0 }
+                if !self.cfg.ignore_parameter_key {
+                    self.set("Device.ManagementServer.ParameterKey", key.as_str());
+                }
+                Body::SetParameterValuesResponse {
+                    status: self.cfg.spv_status,
+                }
             }
             Body::Download(d) => {
+                self.last_download_file_type = Some(d.file_type.clone());
                 let fault_code = match self.fetch(&d.url, &d.username, &d.password).await {
                     Ok(content) => {
                         if usize::try_from(d.file_size).is_ok_and(|s| s != 0 && s != content.len())
@@ -635,7 +668,7 @@ impl Cpe {
                             self.cfg.download_fault
                         } else {
                             if let Some(v) = firmware_version(&content) {
-                                self.set("Device.DeviceInfo.SoftwareVersion", &v);
+                                self.pending.new_sw = Some(v);
                             }
                             0
                         }

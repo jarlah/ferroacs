@@ -100,6 +100,10 @@ impl Input<'_> {
 }
 
 /// Phase 1.
+fn is_vendor_config_file(path: &ParameterPath) -> bool {
+    path.as_str().contains(".DeviceInfo.VendorConfigFile.")
+}
+
 pub fn plan_reads(input: &Input<'_>) -> ReadPlan {
     let dev = &input.device;
     let root = ObjectPath::root_of(dev.root);
@@ -113,12 +117,16 @@ pub fn plan_reads(input: &Input<'_>) -> ReadPlan {
     if dev.mode == ProvisioningMode::ReadAll {
         return ReadPlan::ReadAll { root };
     }
-    let known = |p: &ParameterPath| dev.params.is_empty() || dev.params.get(p).is_some();
+    let ignore_vcf = input.quirks.has(Quirk::IgnoreVendorConfigFile);
+    let allowed = |p: &ParameterPath| {
+        !(ignore_vcf && is_vendor_config_file(p))
+            && (dev.params.is_empty() || dev.params.get(p).is_some())
+    };
     let mut paths: Vec<PathRef> = input
         .schema
         .always_read()
         .map(|d| d.path.clone())
-        .filter(known)
+        .filter(allowed)
         .map(PathRef::Parameter)
         .collect();
     if input.needs_config_check() {
@@ -127,14 +135,16 @@ pub fn plan_reads(input: &Input<'_>) -> ReadPlan {
                 .desired
                 .iter()
                 .map(|(p, _)| p.clone())
-                .filter(known)
+                .filter(allowed)
                 .map(PathRef::Parameter),
         );
         for p in [
             dev.root.periodic_inform_interval(),
             dev.root.periodic_inform_enable(),
         ] {
-            paths.push(PathRef::Parameter(p));
+            if allowed(&p) {
+                paths.push(PathRef::Parameter(p));
+            }
         }
     }
     paths.sort();
@@ -428,11 +438,19 @@ pub fn decide(input: &Input<'_>, jobs: &JobContext) -> Decision {
     let short = d.start_task.is_some() || jobs.task_pending || jobs.task_completed_ok;
     let target = decide_pii(input, short, jobs.next_due_secs, disruptive_pending);
     let mut pii_values = Vec::new();
-    if let Some(pii) = pii_to_set(input, target, short) {
-        pii_values.push((
-            dev.root.periodic_inform_interval(),
-            TypedValue::unsigned(pii),
-        ));
+    let pii_path = dev.root.periodic_inform_interval();
+    let has_pii = dev.params.is_empty()
+        || dev.params.get(&pii_path).is_some()
+        || dev
+            .params
+            .iter()
+            .any(|(p, _)| p.name() == "PeriodicNotifInterval");
+    if !has_pii {
+        // SD-18 (P-10): missing PII is a CPE defect; log it and still provision normally.
+        d.notes
+            .push("device missing PeriodicInformInterval (SD-18)".into());
+    } else if let Some(pii) = pii_to_set(input, target, short) {
+        pii_values.push((pii_path, TypedValue::unsigned(pii)));
         d.set_periodic_interval = Some(pii);
     }
     let enable_path = dev.root.periodic_inform_enable();
@@ -494,8 +512,12 @@ fn diff(input: &Input<'_>) -> Vec<(ParameterPath, TypedValue)> {
     let dev = &input.device;
     let key_changed = input.effective_key() != Some(&input.desired.hash());
     let bootstrap = input.bootstrap();
+    let ignore_vcf = input.quirks.has(Quirk::IgnoreVendorConfigFile);
     let mut out = Vec::new();
     for (path, want) in input.desired.iter() {
+        if ignore_vcf && is_vendor_config_file(path) {
+            continue;
+        }
         let def = input.schema.get(path);
         if def.is_some_and(|d| !d.flags.is_writable()) {
             // Read-only: the device wins; never written.
@@ -871,5 +893,67 @@ mod tests {
             panic!("{d:?}")
         };
         assert_eq!(values.len(), 2);
+    }
+
+    #[test]
+    fn ignore_vendor_config_file_quirk_skips_reads_and_writes() {
+        let mut f = Fixture::new();
+        let vcf = p("Device.DeviceInfo.VendorConfigFile.1.Alias");
+        f.schema = Schema::new(f.schema.iter().cloned().chain(std::iter::once(
+            crate::schema::ParamDef {
+                path: vcf.clone(),
+                ty: ParamType::String,
+                flags: crate::schema::ParamFlags::READ_WRITE,
+                constraint: None,
+            },
+        )));
+        f.params
+            .report(vcf.clone(), "old".into(), ParamType::String);
+        f.desired.insert(vcf.clone(), TypedValue::string("new"));
+        f.quirks.0.insert(Quirk::IgnoreVendorConfigFile);
+        let input = f.input(None);
+        if let ReadPlan::Values { paths } = plan_reads(&input) {
+            assert!(
+                !paths.contains(&PathRef::Parameter(vcf.clone())),
+                "VendorConfigFile must not be read when quirk is active: {paths:?}"
+            );
+        }
+        let d = decide(&input, &JobContext::default());
+        assert!(
+            !d.actions.iter().any(|a| matches!(
+                a,
+                Action::Set { values, .. } if values.iter().any(|(k, _)| *k == vcf)
+            )),
+            "VendorConfigFile must not be written when quirk is active: {d:?}"
+        );
+    }
+
+    #[test]
+    fn missing_periodic_inform_interval_still_provisions_and_notes_defect() {
+        let mut f = Fixture::new();
+        // Device tree has parameters, but lacks PeriodicInformInterval (SD-18 / P-10).
+        f.params = ParameterTree::new();
+        f.params.report(
+            p("Device.WiFi.SSID.1.SSID"),
+            "old".into(),
+            ParamType::String,
+        );
+        let input = f.input(None);
+        let pii = DataModelRoot::Device.periodic_inform_interval();
+        if let ReadPlan::Values { paths } = plan_reads(&input) {
+            assert!(!paths.contains(&PathRef::Parameter(pii.clone())));
+        }
+        let d = decide(&input, &JobContext::default());
+        assert_eq!(d.outcome, Outcome::Configured);
+        assert!(d.notes.iter().any(|n| n.contains("PeriodicInformInterval")));
+        let [Action::Set { values, .. }] = d.actions.as_slice() else {
+            panic!("{d:?}")
+        };
+        assert!(
+            values
+                .iter()
+                .any(|(k, _)| k.as_str() == "Device.WiFi.SSID.1.SSID")
+        );
+        assert!(!values.iter().any(|(k, _)| *k == pii));
     }
 }

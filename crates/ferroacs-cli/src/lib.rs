@@ -42,6 +42,9 @@ pub enum Cmd {
     Whoami,
     #[command(subcommand, name = "unit-type")]
     UnitType(UnitTypeCmd),
+    /// Unit type parameters (FreeACS `generate`, `generateenum`, `validateflags`, SH-09).
+    #[command(subcommand)]
+    Param(ParamCmd),
     #[command(subcommand)]
     Profile(ProfileCmd),
     #[command(subcommand)]
@@ -89,6 +92,17 @@ pub enum UnitTypeCmd {
     Export {
         id: i64,
     },
+    /// Import a unit type bundle from JSON (FreeACS `unittypeimport`, D-13).
+    Import {
+        file: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Set unit-type quirks (P-20), e.g. `parameter_key xml_char_filter next_level_0_in_gpn`.
+    SetQuirks {
+        id: i64,
+        quirks: Vec<String>,
+    },
     /// Define a parameter (FreeACS `setparam` in unittype context).
     SetParam {
         id: i64,
@@ -102,6 +116,33 @@ pub enum UnitTypeCmd {
         id: i64,
         path: String,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ParamCmd {
+    /// List parameter definitions of a unit type.
+    List { unit_type: i64 },
+    /// Define or update a parameter on a unit type.
+    Set {
+        unit_type: i64,
+        path: String,
+        #[arg(long, default_value = "string")]
+        r#type: String,
+        #[arg(long, default_value = "RW")]
+        flags: String,
+    },
+    /// Delete a parameter from a unit type.
+    Delete { unit_type: i64, path: String },
+    /// Generate parameter definitions from a device's reported tree (D-04 `generate`).
+    Generate {
+        unit_type: i64,
+        #[arg(long = "from-device")]
+        from_device: String,
+    },
+    /// Generate an enum constraint from distinct reported device values (D-04 `generateenum`).
+    GenerateEnum { unit_type: i64, path: String },
+    /// Validate a FreeACS parameter flag string (D-04 `validateflags`).
+    Validate { flags: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -226,6 +267,20 @@ pub enum DeviceCmd {
     },
     Syslog {
         id: String,
+    },
+    /// Enable or disable raw protocol conversation logging (P-21).
+    Debug {
+        id: String,
+        #[arg(long, default_value_t = 60)]
+        minutes: i64,
+        #[arg(long)]
+        off: bool,
+    },
+    /// View raw protocol exchanges captured while debug mode was active (P-21).
+    SessionLog {
+        id: String,
+        #[arg(long, default_value_t = 100)]
+        limit: i64,
     },
     Delete {
         id: String,
@@ -518,6 +573,20 @@ pub async fn run(cli: Cli) -> anyhow::Result<String> {
             UnitTypeCmd::List => api.get("/unit-types").await?,
             UnitTypeCmd::Show { id } => api.get(&format!("/unit-types/{id}")).await?,
             UnitTypeCmd::Export { id } => api.get(&format!("/unit-types/{id}/export")).await?,
+            UnitTypeCmd::Import { file, name } => {
+                let q = name
+                    .map(|n| format!("?name={}", seg(&n)))
+                    .unwrap_or_default();
+                api.post(&format!("/unit-types/import{q}"), &read_json(&file)?)
+                    .await?
+            }
+            UnitTypeCmd::SetQuirks { id, quirks } => {
+                api.put(
+                    &format!("/unit-types/{id}/quirks"),
+                    &json!({"quirks": quirks, "version_quirks": {}}),
+                )
+                .await?
+            }
             UnitTypeCmd::Create { name, protocol, vendor } => {
                 api.post("/unit-types", &json!({"name": name, "vendor": vendor, "description": "", "protocol": protocol})).await?
             }
@@ -526,6 +595,55 @@ pub async fn run(cli: Cli) -> anyhow::Result<String> {
                 api.put(&format!("/unit-types/{id}/params"), &json!([{"path": path, "ty": r#type, "flags": flags}])).await?
             }
             UnitTypeCmd::DelParam { id, path } => api.delete(&format!("/unit-types/{id}/params/{}", seg(&path))).await?,
+        },
+        Cmd::Param(c) => match c {
+            ParamCmd::List { unit_type } => {
+                let ut = api.get(&format!("/unit-types/{unit_type}")).await?;
+                let rows: Vec<Value> = ut["schema"]
+                    .as_object()
+                    .map(|o| o.values().cloned().collect())
+                    .unwrap_or_default();
+                Value::Array(rows)
+            }
+            ParamCmd::Set { unit_type, path, r#type, flags } => {
+                api.put(
+                    &format!("/unit-types/{unit_type}/params"),
+                    &json!([{"path": path, "ty": r#type, "flags": flags}]),
+                )
+                .await?
+            }
+            ParamCmd::Delete { unit_type, path } => {
+                api.delete(&format!("/unit-types/{unit_type}/params/{}", seg(&path)))
+                    .await?
+            }
+            ParamCmd::Generate { unit_type, from_device } => {
+                api.post(
+                    &format!("/unit-types/{unit_type}/params/generate"),
+                    &json!({"device_id": from_device}),
+                )
+                .await?
+            }
+            ParamCmd::GenerateEnum { unit_type, path } => {
+                api.post(
+                    &format!("/unit-types/{unit_type}/params/{}/generate-enum", seg(&path)),
+                    &json!({}),
+                )
+                .await?
+            }
+            ParamCmd::Validate { flags } => {
+                let parsed: ferroacs_model::schema::ParamFlags =
+                    flags.parse().map_err(|e| anyhow::anyhow!("{e}"))?;
+                json!({
+                    "valid": true,
+                    "flags": parsed.to_string(),
+                    "writable": parsed.is_writable(),
+                    "always_read": parsed.always_read(),
+                    "boot_required": parsed.boot_required(),
+                    "confidential": parsed.confidential(),
+                    "displayable": parsed.displayable(),
+                    "searchable": parsed.searchable(),
+                })
+            }
         },
         Cmd::Profile(c) => match c {
             ProfileCmd::List { unit_type } => api.get(&format!("/unit-types/{unit_type}/profiles")).await?,
@@ -593,6 +711,18 @@ pub async fn run(cli: Cli) -> anyhow::Result<String> {
                     api.post(&format!("/devices/{}/action", seg(&id)), &json!({"action": "move", "profile_id": profile})).await?
                 }
                 DeviceCmd::Syslog { id } => api.get(&format!("/devices/{}/syslog", seg(&id))).await?,
+                DeviceCmd::Debug { id, minutes, off } => {
+                    let mins = (!off).then_some(minutes);
+                    api.post(
+                        &format!("/devices/{}/action", seg(&id)),
+                        &json!({"action": "debug", "minutes": mins}),
+                    )
+                    .await?
+                }
+                DeviceCmd::SessionLog { id, limit } => {
+                    api.get(&format!("/devices/{}/session-log?limit={limit}", seg(&id)))
+                        .await?
+                }
                 DeviceCmd::Delete { id } => api.delete(&format!("/devices/{}", seg(&id))).await?,
             }
         }

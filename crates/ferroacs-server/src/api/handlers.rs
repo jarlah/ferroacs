@@ -7,16 +7,18 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use ferroacs_model::device::{FileKind, PendingAction, ProvisioningMode};
+use ferroacs_model::api::{SessionLogEntry, UnitTypeExport};
+use ferroacs_model::device::{FileKind, PendingAction, ProvisioningMode, Quirks};
 use ferroacs_model::group::GroupFilter;
 use ferroacs_model::ids::{
     DeviceId, FileId, FileName, GroupId, HeartbeatId, JobId, ProfileId, ProfileName,
-    SoftwareVersion, SyslogEventId, TriggerId, UnitTypeId, UserId, Username,
+    SoftwareVersion, SyslogEventId, TriggerId, UnitTypeId, UnitTypeName, UserId, Username,
 };
 use ferroacs_model::job::{DeviceJobStatus, JobStatus};
 use ferroacs_model::param::{ParameterPath, TypedValue};
-use ferroacs_model::schema::ParamDef;
+use ferroacs_model::schema::{ParamConstraint, ParamDef, ParamFlags};
 use ferroacs_storage::devices::{self, DeviceQuery};
+use ferroacs_storage::events;
 use ferroacs_storage::groups::{self, GroupInput};
 use ferroacs_storage::jobs_admin::{self, JobInput};
 use ferroacs_storage::syslog::{
@@ -135,14 +137,205 @@ async fn ut_param_delete(
 }
 
 /// FreeACS `unittypeexport`: unit type with parameters, profiles and groups.
-async fn ut_export(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+async fn ut_export(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<UnitTypeExport> {
     let ut = UnitTypeId(id);
     auth.read(ut, None)?;
+    Ok(Json(UnitTypeExport {
+        unit_type: unit_types::get(&st.pool, ut).await?,
+        profiles: profiles::list(&st.pool, ut).await?,
+        groups: groups::list(&st.pool, ut).await?,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ImportQuery {
+    name: Option<String>,
+}
+
+/// FreeACS `unittypeimport`: creates a unit type with its schema, quirks, profiles and groups (D-13).
+async fn ut_import(
+    State(st): S,
+    auth: Auth,
+    Query(q): Query<ImportQuery>,
+    Json(bundle): Json<UnitTypeExport>,
+) -> ApiResult<Value> {
+    auth.require_admin()?;
+    let name = match q.name {
+        Some(n) => UnitTypeName::try_from(n)?,
+        None => bundle.unit_type.name.clone(),
+    };
+    let ut_id = unit_types::create(
+        &st.pool,
+        &NewUnitType {
+            name,
+            vendor: bundle.unit_type.vendor.clone(),
+            description: bundle.unit_type.description.clone(),
+            protocol: bundle.unit_type.protocol,
+        },
+    )
+    .await?;
+    let defs: Vec<ParamDef> = bundle.unit_type.schema.iter().cloned().collect();
+    if !defs.is_empty() {
+        unit_types::upsert_params(&st.pool, ut_id, &defs).await?;
+    }
+    if !bundle.unit_type.quirks.0.is_empty() || !bundle.unit_type.version_quirks.is_empty() {
+        unit_types::set_quirks(
+            &st.pool,
+            ut_id,
+            &bundle.unit_type.quirks,
+            &bundle.unit_type.version_quirks,
+        )
+        .await?;
+    }
+    let mut profile_map = std::collections::HashMap::<ProfileId, ProfileId>::new();
+    for p in &bundle.profiles {
+        let new_pid = profiles::create(&st.pool, ut_id, &p.name).await?;
+        let mut updated = p.clone();
+        updated.id = new_pid;
+        updated.unit_type_id = ut_id;
+        // File IDs are local to the source installation.
+        updated.firmware_file_id = None;
+        if !updated.rules.trim().is_empty() {
+            let ut = unit_types::get(&st.pool, ut_id).await?;
+            ferroacs_rules::compile(&updated.rules, &ut.schema)
+                .map_err(|e| ApiError::bad(format!("profile {} rules: {e}", p.name)))?;
+        }
+        profiles::update(&st.pool, &updated).await?;
+        profile_map.insert(p.id, new_pid);
+    }
+    if bundle.profiles.is_empty() {
+        profiles::create(&st.pool, ut_id, &ProfileName::try_from("default")?).await?;
+    }
+    // Import groups topologically so parents exist before children.
+    let mut group_map = std::collections::HashMap::<GroupId, GroupId>::new();
+    let mut pending: Vec<&groups::Group> = bundle.groups.iter().collect();
+    let mut imported_groups = 0usize;
+    while !pending.is_empty() {
+        let before = pending.len();
+        let mut next = Vec::new();
+        for g in pending {
+            let ready = g.parent_id.is_none_or(|pid| group_map.contains_key(&pid));
+            if !ready {
+                next.push(g);
+                continue;
+            }
+            let new_gid = groups::create(
+                &st.pool,
+                ut_id,
+                &GroupInput {
+                    name: g.name.clone(),
+                    description: g.description.clone(),
+                    parent_id: g.parent_id.and_then(|pid| group_map.get(&pid).copied()),
+                    profile_id: g.profile_id.and_then(|pid| profile_map.get(&pid).copied()),
+                    filter: g.filter.clone(),
+                },
+            )
+            .await?;
+            group_map.insert(g.id, new_gid);
+            imported_groups += 1;
+        }
+        if next.len() == before {
+            return Err(ApiError::bad(
+                "group parent cycle or missing parent in import",
+            ));
+        }
+        pending = next;
+    }
     Ok(Json(json!({
-        "unit_type": unit_types::get(&st.pool, ut).await?,
-        "profiles": profiles::list(&st.pool, ut).await?,
-        "groups": groups::list(&st.pool, ut).await?,
+        "id": ut_id,
+        "params": defs.len(),
+        "profiles": profile_map.len().max(1),
+        "groups": imported_groups,
     })))
+}
+
+#[derive(Deserialize)]
+struct QuirksBody {
+    #[serde(default)]
+    quirks: Quirks,
+    #[serde(default)]
+    version_quirks: std::collections::BTreeMap<String, Quirks>,
+}
+
+async fn ut_quirks_put(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(q): Json<QuirksBody>,
+) -> ApiResult<Value> {
+    auth.write(UnitTypeId(id), None)?;
+    unit_types::set_quirks(&st.pool, UnitTypeId(id), &q.quirks, &q.version_quirks).await?;
+    ok()
+}
+
+#[derive(Deserialize)]
+struct GenerateParamsBody {
+    device_id: String,
+}
+
+/// Generates unit type parameter definitions from a device's reported tree (D-04 `generate`).
+async fn ut_params_generate(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(body): Json<GenerateParamsBody>,
+) -> ApiResult<Value> {
+    let ut_id = UnitTypeId(id);
+    auth.write(ut_id, None)?;
+    let dev = device_of(&st, &auth, &body.device_id, false).await?;
+    if dev.summary.unit_type_id != ut_id {
+        return Err(ApiError::bad("device does not belong to this unit type"));
+    }
+    let ut = unit_types::get(&st.pool, ut_id).await?;
+    let defs: Vec<ParamDef> = dev
+        .params
+        .iter()
+        .filter(|(path, _)| ut.schema.get(path).is_none())
+        .map(|(path, e)| ParamDef {
+            path: path.clone(),
+            ty: e.t,
+            flags: match (
+                e.w == Some(true),
+                crate::provisioning::is_hidden(path.name()),
+            ) {
+                (true, true) => "RWC".parse().unwrap_or(ParamFlags::READ_WRITE),
+                (true, false) => ParamFlags::READ_WRITE,
+                (false, _) => ParamFlags::READ_ONLY,
+            },
+            constraint: None,
+        })
+        .collect();
+    let added = defs.len();
+    if !defs.is_empty() {
+        unit_types::upsert_params(&st.pool, ut_id, &defs).await?;
+    }
+    Ok(Json(json!({ "added": added })))
+}
+
+/// Generates an enum constraint on a parameter from values reported across devices (D-04 `generateenum`).
+async fn ut_param_generate_enum(
+    State(st): S,
+    auth: Auth,
+    Path((id, path)): Path<(i64, String)>,
+) -> ApiResult<Value> {
+    let ut_id = UnitTypeId(id);
+    auth.write(ut_id, None)?;
+    let path = ParameterPath::try_from(path)?;
+    let ut = unit_types::get(&st.pool, ut_id).await?;
+    let mut def = ut
+        .schema
+        .get(&path)
+        .cloned()
+        .ok_or_else(|| ApiError::bad(format!("{path} is not a parameter of this unit type")))?;
+    let values = devices::distinct_param_values(&st.pool, ut_id, &path).await?;
+    if values.is_empty() {
+        return Err(ApiError::bad(format!(
+            "no devices of unit type {id} have reported a non-empty value for {path}"
+        )));
+    }
+    def.constraint = Some(ParamConstraint::Enum(values.clone()));
+    unit_types::upsert_params(&st.pool, ut_id, &[def]).await?;
+    Ok(Json(json!({ "path": path, "values": values })))
 }
 
 // ---- profiles --------------------------------------------------------------------------
@@ -419,6 +612,10 @@ enum DeviceAction {
         comment: String,
         inspection_message: Option<String>,
     },
+    /// Enable (`Some(minutes)` > 0) or disable (`None` or <= 0) raw conversation logging (P-21).
+    Debug {
+        minutes: Option<i64>,
+    },
 }
 
 /// One-shot operations (FreeACS shell `provision`, `readall`, `regular`, `moveunit`, Reset/Restart).
@@ -450,8 +647,31 @@ async fn device_action(
         } => {
             devices::set_comment(&st.pool, id, &comment, inspection_message.as_deref()).await?;
         }
+        DeviceAction::Debug { minutes } => {
+            let until = minutes
+                .filter(|&m| m > 0)
+                .map(|m| time::OffsetDateTime::now_utc() + time::Duration::minutes(m.min(10_080)));
+            devices::set_debug_until(&st.pool, id, until).await?;
+        }
     }
     ok()
+}
+
+#[derive(Deserialize, Default)]
+struct LimitQuery {
+    limit: Option<i64>,
+}
+
+async fn device_session_log(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<String>,
+    Query(q): Query<LimitQuery>,
+) -> ApiResult<Vec<SessionLogEntry>> {
+    let d = device_of(&st, &auth, &id, false).await?;
+    Ok(Json(
+        events::session_logs(&st.pool, &d.summary.device_id, q.limit.unwrap_or(200)).await?,
+    ))
 }
 
 async fn device_syslog(
@@ -1025,13 +1245,20 @@ pub fn routes() -> Router<AppState> {
         .route("/logout", post(logout))
         .route("/whoami", get(whoami))
         .route("/unit-types", get(ut_list).post(ut_create))
+        .route("/unit-types/import", post(ut_import))
         .route(
             "/unit-types/{id}",
             get(ut_get).put(ut_update).delete(ut_delete),
         )
         .route("/unit-types/{id}/export", get(ut_export))
+        .route("/unit-types/{id}/quirks", put(ut_quirks_put))
         .route("/unit-types/{id}/params", put(ut_params_put))
+        .route("/unit-types/{id}/params/generate", post(ut_params_generate))
         .route("/unit-types/{id}/params/{path}", delete(ut_param_delete))
+        .route(
+            "/unit-types/{id}/params/{path}/generate-enum",
+            post(ut_param_generate_enum),
+        )
         .route(
             "/unit-types/{id}/profiles",
             get(profile_list).post(profile_create),
@@ -1088,6 +1315,7 @@ pub fn routes() -> Router<AppState> {
         .route("/devices/{id}/kick", post(device_kick))
         .route("/devices/{id}/action", post(device_action))
         .route("/devices/{id}/syslog", get(device_syslog))
+        .route("/devices/{id}/session-log", get(device_session_log))
         .route(
             "/jobs/{id}",
             get(job_get).put(job_update).delete(job_delete),

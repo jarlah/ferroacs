@@ -93,6 +93,89 @@ async fn cli_drives_the_api(pool: PgPool) {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("404"), "{err}");
+
+    // D-04: validateflags, generate --from-device, generate-enum.
+    let valid = cli(b, &token, &["param", "validate", "RWBC"])
+        .await
+        .unwrap();
+    assert!(valid.contains("\"valid\": true") && valid.contains("\"boot_required\": true"));
+    assert!(cli(b, &token, &["param", "validate", "RWA"]).await.is_err());
+
+    let ut_s = ut.to_string();
+    // Delete one schema parameter, then regenerate it from the device (D-04 generate).
+    cli(
+        b,
+        &token,
+        &["param", "delete", &ut_s, "Device.Time.NTPServer1"],
+    )
+    .await
+    .unwrap();
+    let generated = cli(
+        b,
+        &token,
+        &[
+            "param",
+            "generate",
+            &ut_s,
+            "--from-device",
+            "00D09E-SimGW-CLI1",
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(generated.contains("\"added\": 1"), "{generated}");
+
+    // D-04 generate-enum from distinct reported device values.
+    let gen_enum = cli(
+        b,
+        &token,
+        &[
+            "param",
+            "generate-enum",
+            &ut_s,
+            "Device.DeviceInfo.ModelName",
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(gen_enum.contains("SimGW-1"), "{gen_enum}");
+
+    // P-21: enable debug via CLI, run a session, read session-log via CLI.
+    cli(
+        b,
+        &token,
+        &["device", "debug", "00D09E-SimGW-CLI1", "--minutes", "5"],
+    )
+    .await
+    .unwrap();
+    cpe.session(&[]).await.unwrap();
+    let slog = cli(b, &token, &["device", "session-log", "00D09E-SimGW-CLI1"])
+        .await
+        .unwrap();
+    assert!(slog.contains("InformResponse"), "{slog}");
+
+    // D-13: unit-type export -> file -> unit-type import.
+    let exported = cli(b, &token, &["unit-type", "export", &ut_s])
+        .await
+        .unwrap();
+    let tmp = std::env::temp_dir().join(format!("ferroacs-cli-ut-{ut}.json"));
+    std::fs::write(&tmp, exported).unwrap();
+    let imp = cli(
+        b,
+        &token,
+        &[
+            "unit-type",
+            "import",
+            tmp.to_str().unwrap(),
+            "--name",
+            "SimGW-CLI-Import",
+        ],
+    )
+    .await
+    .unwrap();
+    let _ = std::fs::remove_file(&tmp);
+    assert!(imp.contains("\"profiles\""), "{imp}");
+
     let table = ferroacs_cli::render(&serde_json::from_str(&uts.to_string()).unwrap(), false);
     assert!(table.starts_with("id") || table.contains("name"));
 }

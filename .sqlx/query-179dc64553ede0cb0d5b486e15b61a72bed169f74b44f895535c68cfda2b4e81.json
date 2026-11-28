@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH targets AS (\n               SELECT d.device_id\n               FROM devices d\n               JOIN groups g ON g.unit_type_id = d.unit_type_id\n               LEFT JOIN job_devices jd ON jd.job_id = $1 AND jd.device_id = d.device_id\n               WHERE g.id = $2 AND d.params @@ g.jsonpath::jsonpath\n                 AND (\n                     jd.device_id IS NULL\n                     OR (\n                         $4::int IS NOT NULL AND $5::int IS NOT NULL\n                         AND jd.status <> 'started'\n                         AND jd.runs < $4\n                         AND jd.started_at + make_interval(secs => $5) <= $3\n                     )\n                 )\n               LIMIT 50000),\n           runs AS (\n               INSERT INTO job_devices (job_id, device_id, status, runs, started_at)\n               SELECT $1, device_id, 'started', 1, $3 FROM targets\n               ON CONFLICT (job_id, device_id) DO UPDATE\n                 SET status = 'started', runs = job_devices.runs + 1,\n                     started_at = $3, finished_at = NULL, reason = NULL\n               RETURNING device_id)\n           INSERT INTO cr_queue (device_id, reason, job_id) SELECT device_id, 'kick job', $1 FROM runs",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Timestamptz",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "179dc64553ede0cb0d5b486e15b61a72bed169f74b44f895535c68cfda2b4e81"
+}

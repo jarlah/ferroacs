@@ -54,6 +54,11 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<Report> {
             );
         }
     }
+    report.jobs_deleted =
+        maintenance::delete_old_jobs(&state.pool, state.config.job_retention_days).await?;
+    if report.jobs_deleted > 0 {
+        tracing::info!(jobs = report.jobs_deleted, "retention: deleted old jobs");
+    }
     Ok(report)
 }
 
@@ -61,6 +66,7 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<Report> {
 pub struct Report {
     pub snapshot: Option<(u64, u64)>,
     pub chunks_dropped: i64,
+    pub jobs_deleted: u64,
 }
 
 /// Every node vacuums the session tables every 30 s (cheap; SKIP_LOCKED if another node is).

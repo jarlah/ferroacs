@@ -118,6 +118,23 @@ pub struct MqttConfig {
     pub topic: String,
     pub username: Option<String>,
     pub password: Option<String>,
+    /// Connect over TLS (rustls 0.23). When set, `port` is typically 8883.
+    #[serde(default)]
+    pub tls: Option<MqttTlsConfig>,
+}
+
+/// TLS settings for the MQTT broker connection.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MqttTlsConfig {
+    /// PEM CA bundle; defaults to Mozilla roots (webpki-roots) when unset.
+    pub ca_cert: Option<std::path::PathBuf>,
+    /// PEM client certificate chain for mutual TLS.
+    pub client_cert: Option<std::path::PathBuf>,
+    /// PEM client private key for mutual TLS (required when `client_cert` is set).
+    pub client_key: Option<std::path::PathBuf>,
+    /// Override the TLS SNI / verification server name (defaults to `mqtt.host`).
+    pub server_name: Option<String>,
 }
 
 fn default_mqtt_port() -> u16 {
@@ -176,6 +193,8 @@ pub struct Config {
     pub spool_dir: std::path::PathBuf,
     /// Bearer token required for `GET /metrics` (open when unset).
     pub metrics_token: Option<String>,
+    /// Delete completed jobs older than this many days (J-18, 0 disables cleanup).
+    pub job_retention_days: u32,
 }
 
 impl Default for Config {
@@ -203,6 +222,7 @@ impl Default for Config {
             ui_site_root: "target/site".into(),
             spool_dir: std::path::PathBuf::from("spool"),
             metrics_token: None,
+            job_retention_days: 90,
         }
     }
 }

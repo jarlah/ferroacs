@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM jobs j\n         WHERE j.status = 'completed'\n           AND j.completed_at IS NOT NULL\n           AND j.completed_at < now() - make_interval(days => $1)\n           AND NOT EXISTS (\n               SELECT 1 FROM jobs dep\n               WHERE dep.depends_on = j.id AND dep.status <> 'completed'\n           )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c216b1cf1ea3fae5f6ef0fb49854cc35394527a4a934870276de84d2f6d8b9eb"
+}

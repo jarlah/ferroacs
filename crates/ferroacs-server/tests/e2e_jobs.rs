@@ -244,3 +244,279 @@ async fn unconfirmed_timeout_fails_silent_devices(pool: PgPool) {
     let rows = jobs_admin::devices(&pool, job, None, 10).await.unwrap();
     assert_eq!(rows[0].reason.as_deref(), Some("unconfirmed timeout"));
 }
+
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn download_status_1_waits_for_transfer_complete(pool: PgPool) {
+    let server = common::start(pool.clone(), common::config()).await;
+    let mut cpes = fleet(&server, 1, "SD19").await;
+    cpes[0].cfg.defer_transfer_complete = true;
+    let job = setup_job(&pool, JobKind::Software, vec![], "a5").await;
+
+    // Session 1: Download accepted with Status=1 (async transfer).
+    let s1 = cpes[0].session(&[]).await.unwrap();
+    assert!(s1.rpcs.contains(&"Download"), "{s1:?}");
+    // Session 2: interim periodic Inform without TransferComplete keeps job STARTED (SD-19).
+    let s2 = cpes[0].session(&[]).await.unwrap();
+    assert!(!s2.rpcs.contains(&"Download"), "{s2:?}");
+    let j = jobs_admin::get(&pool, job).await.unwrap();
+    assert_eq!(j.counters.completed_ok, 0, "{j:?}");
+    assert_eq!(j.counters.confirmed_failed, 0, "{j:?}");
+
+    // Session 3: TransferComplete + new SoftwareVersion arrives -> COMPLETED_OK.
+    cpes[0].cfg.defer_transfer_complete = false;
+    cpes[0].session(&[]).await.unwrap();
+    let j = jobs_admin::get(&pool, job).await.unwrap();
+    assert_eq!(j.counters.completed_ok, 1, "{j:?}");
+}
+
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn vendor_config_job_sends_file_type_3(pool: PgPool) {
+    let server = common::start(pool.clone(), common::config()).await;
+    let mut cpes = fleet(&server, 1, "VCF").await;
+    let ut = unit_types::by_name(&pool, &UnitTypeName::try_from("SimGW").unwrap())
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let file = files::create(
+        &pool,
+        ut,
+        &NewFile {
+            name: FileName::try_from("cfg.xml").unwrap(),
+            kind: FileKind::VendorConfig,
+            version: None,
+            description: String::new(),
+            target_name: Some("vendor.cfg".into()),
+            owner: None,
+        },
+        b"<vendor-config/>",
+    )
+    .await
+    .unwrap();
+    let group = groups::create(
+        &pool,
+        ut,
+        &GroupInput {
+            name: GroupName::try_from("all-vcf").unwrap(),
+            description: String::new(),
+            parent_id: None,
+            profile_id: None,
+            filter: GroupFilter::all(),
+        },
+    )
+    .await
+    .unwrap();
+    let job = jobs_admin::create(
+        &pool,
+        ut,
+        &JobInput {
+            name: JobName::try_from("vcf-job").unwrap(),
+            description: String::new(),
+            group_id: group,
+            kind: JobKind::VendorConfig,
+            class: None,
+            file_id: Some(file),
+            params: std::collections::BTreeMap::default(),
+            stop_rules: "".parse().unwrap(),
+            unconfirmed_timeout_secs: 600,
+            depends_on: None,
+            repeat_count: None,
+            repeat_interval_secs: None,
+            stages: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    jobs_admin::set_status(&pool, job, JobStatus::Started, None)
+        .await
+        .unwrap();
+
+    let s = cpes[0].session(&[]).await.unwrap();
+    assert!(s.rpcs.contains(&"Download"), "{s:?}");
+    assert_eq!(
+        cpes[0].last_download_file_type,
+        Some(ferroacs_cwmp::message::FileType::VendorConfig)
+    );
+    // TransferComplete verifies the vendor config download.
+    cpes[0].session(&[]).await.unwrap();
+    assert_eq!(
+        jobs_admin::get(&pool, job)
+            .await
+            .unwrap()
+            .counters
+            .completed_ok,
+        1
+    );
+}
+
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn job_chain_requires_dependency_completed_ok(pool: PgPool) {
+    use ferroacs_model::param::{ParameterPath, TypedValue};
+
+    let server = common::start(pool.clone(), common::config()).await;
+    let mut cpes = fleet(&server, 2, "CHN").await;
+    let ut = unit_types::by_name(&pool, &UnitTypeName::try_from("SimGW").unwrap())
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let group = groups::create(
+        &pool,
+        ut,
+        &GroupInput {
+            name: GroupName::try_from("all-chain").unwrap(),
+            description: String::new(),
+            parent_id: None,
+            profile_id: None,
+            filter: GroupFilter::all(),
+        },
+    )
+    .await
+    .unwrap();
+    let mut params = std::collections::BTreeMap::new();
+    params.insert(
+        ParameterPath::try_from("Device.Time.NTPServer1").unwrap(),
+        TypedValue::string("ntp.chain"),
+    );
+    let step1 = jobs_admin::create(
+        &pool,
+        ut,
+        &JobInput {
+            name: JobName::try_from("step1-cfg").unwrap(),
+            description: String::new(),
+            group_id: group,
+            kind: JobKind::Config,
+            class: None,
+            file_id: None,
+            params,
+            stop_rules: "".parse().unwrap(),
+            unconfirmed_timeout_secs: 600,
+            depends_on: None,
+            repeat_count: None,
+            repeat_interval_secs: None,
+            stages: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    let step2 = jobs_admin::create(
+        &pool,
+        ut,
+        &JobInput {
+            name: JobName::try_from("step2-reboot").unwrap(),
+            description: String::new(),
+            group_id: group,
+            kind: JobKind::Restart,
+            class: None,
+            file_id: None,
+            params: std::collections::BTreeMap::default(),
+            stop_rules: "".parse().unwrap(),
+            unconfirmed_timeout_secs: 600,
+            depends_on: Some(step1),
+            repeat_count: None,
+            repeat_interval_secs: None,
+            stages: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    jobs_admin::set_status(&pool, step1, JobStatus::Started, None)
+        .await
+        .unwrap();
+    jobs_admin::set_status(&pool, step2, JobStatus::Started, None)
+        .await
+        .unwrap();
+
+    // Device 0 succeeds step1 (session 1: SPV, session 2: verified OK -> step2 Reboot starts,
+    // session 3: M Reboot verifies step2).
+    let s1 = cpes[0].session(&[]).await.unwrap();
+    assert!(s1.rpcs.contains(&"SetParameterValues") && !s1.rpcs.contains(&"Reboot"));
+    let s2 = cpes[0].session(&[]).await.unwrap();
+    assert!(
+        s2.rpcs.contains(&"Reboot"),
+        "step2 runs after step1 OK: {s2:?}"
+    );
+    cpes[0].session(&[]).await.unwrap();
+    assert_eq!(
+        jobs_admin::get(&pool, step1)
+            .await
+            .unwrap()
+            .counters
+            .completed_ok,
+        1
+    );
+    assert_eq!(
+        jobs_admin::get(&pool, step2)
+            .await
+            .unwrap()
+            .counters
+            .completed_ok,
+        1
+    );
+
+    // Device 1 fails step1 (make NTPServer1 read-only so SPV faults 9008) -> step2 MUST NOT run (SD-23).
+    cpes[1]
+        .params
+        .get_mut(&ParameterPath::try_from("Device.Time.NTPServer1").unwrap())
+        .unwrap()
+        .writable = false;
+    cpes[1].session(&[]).await.unwrap();
+    let s_after = cpes[1].session(&[]).await.unwrap();
+    assert!(
+        !s_after.rpcs.contains(&"Reboot"),
+        "dependent job must not run when parent job failed: {s_after:?}"
+    );
+    assert_eq!(
+        jobs_admin::get(&pool, step1)
+            .await
+            .unwrap()
+            .counters
+            .confirmed_failed,
+        1
+    );
+    assert_eq!(
+        jobs_admin::get(&pool, step2).await.unwrap().started_count,
+        1
+    );
+}
+
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn concurrent_download_limit_is_enforced(pool: PgPool) {
+    let mut cfg = common::config();
+    cfg.provisioning.concurrent_download_limit = 2;
+    let server = common::start(pool.clone(), cfg).await;
+    let mut cpes = fleet(&server, 6, "CDL").await;
+    for c in &mut cpes {
+        c.cfg.defer_transfer_complete = true;
+    }
+    let _job = setup_job(&pool, JobKind::Software, vec![], "a10").await;
+
+    // All 6 devices connect concurrently; at most 2 may acquire download slots (J-17 / SD-25).
+    let results = futures_util::future::join_all(cpes.iter_mut().map(|c| c.session(&[]))).await;
+    let downloaded: Vec<usize> = results
+        .into_iter()
+        .enumerate()
+        .filter(|(_, r)| r.as_ref().unwrap().rpcs.contains(&"Download"))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        downloaded.len(),
+        2,
+        "concurrent_download_limit=2 must admit exactly 2 simultaneous downloads"
+    );
+
+    // Complete those 2 downloads (releasing their slots), then the next batch gets 2 more slots.
+    for &i in &downloaded {
+        cpes[i].cfg.defer_transfer_complete = false;
+        cpes[i].session(&[]).await.unwrap();
+    }
+    let rest: Vec<usize> = (0..6).filter(|i| !downloaded.contains(i)).collect();
+    let mut next_dl = 0;
+    for i in rest {
+        let s = cpes[i].session(&[]).await.unwrap();
+        if s.rpcs.contains(&"Download") {
+            next_dl += 1;
+        }
+    }
+    assert_eq!(next_dl, 2, "2 more devices admitted after slots released");
+}

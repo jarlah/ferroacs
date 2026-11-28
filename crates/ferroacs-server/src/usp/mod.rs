@@ -10,7 +10,8 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use ferroacs_model::ids::{DeviceId, EndpointId};
 use ferroacs_usp::mtp::{Mtp, MtpError, ReplyTo};
 use ferroacs_usp::record::{self, Inbound};
-use ferroacs_usp::{message, record::negotiate};
+use ferroacs_usp::{message, pb, record::negotiate};
+use prost::Message as _;
 use tokio::sync::mpsc;
 
 use crate::app::AppState;
@@ -79,6 +80,17 @@ impl Mtp for WsMtp<'_> {
     }
 }
 
+async fn log_usp(state: &AppState, device: &DeviceId, incoming: bool, summary: String) {
+    if ferroacs_storage::devices::is_debug(&state.pool, device)
+        .await
+        .unwrap_or(false)
+        && let Err(e) =
+            ferroacs_storage::events::session_log(&state.pool, device, incoming, &summary).await
+    {
+        tracing::warn!(%device, error = %e, "USP session_log insert failed");
+    }
+}
+
 /// Sends a Msg to an agent over whatever MTP it last used.
 pub async fn send_msg(
     state: &AppState,
@@ -88,6 +100,20 @@ pub async fn send_msg(
 ) -> Result<(), MtpError> {
     let to =
         EndpointId::try_from(device.as_str()).map_err(|e| MtpError::Transport(e.to_string()))?;
+    if ferroacs_storage::devices::is_debug(&state.pool, device)
+        .await
+        .unwrap_or(false)
+    {
+        let summary = match pb::Msg::decode(payload.as_slice()) {
+            Ok(msg) => format!("USP v{version} {msg:?}"),
+            Err(_) => format!("USP v{version} ({} bytes)", payload.len()),
+        };
+        if let Err(e) =
+            ferroacs_storage::events::session_log(&state.pool, device, false, &summary).await
+        {
+            tracing::warn!(%device, error = %e, "USP session_log insert failed");
+        }
+    }
     let rec = record::encode_msg(&state.usp.endpoint, &to, version, payload);
     let reply: Option<ReplyTo> = ferroacs_storage::usp::reply_to(&state.pool, device)
         .await
@@ -162,38 +188,57 @@ pub async fn handle_record(
     }
     match inbound {
         Inbound::Connect { .. } => {
+            log_usp(state, &device, true, format!("USP v{version} Connect")).await;
             flow::start(state, &device, &version, flow::Trigger::Connect, reply).await?;
         }
         Inbound::Disconnect { reason, .. } => {
+            log_usp(state, &device, true, format!("USP Disconnect ({reason})")).await;
             tracing::info!(device = %device, reason, "USP agent disconnected");
         }
-        Inbound::Msg { payload, .. } => match message::decode(&payload) {
-            Ok(message::Inbound::Notify {
-                msg_id,
-                subscription_id,
-                send_resp,
-                notification,
-            }) => {
-                if send_resp {
-                    let resp = message::encode_notify_resp(&msg_id, &subscription_id);
-                    if let Err(e) = send_msg(state, &device, &version, resp).await {
-                        tracing::warn!(device = %device, error = %e, "NotifyResp not sent");
-                    }
+        Inbound::Msg { payload, .. } => {
+            if ferroacs_storage::devices::is_debug(&state.pool, &device)
+                .await
+                .unwrap_or(false)
+            {
+                let summary = match pb::Msg::decode(payload.as_slice()) {
+                    Ok(msg) => format!("USP v{version} {msg:?}"),
+                    Err(_) => format!("USP v{version} ({} bytes)", payload.len()),
+                };
+                if let Err(e) =
+                    ferroacs_storage::events::session_log(&state.pool, &device, true, &summary)
+                        .await
+                {
+                    tracing::warn!(%device, error = %e, "USP session_log insert failed");
                 }
-                flow::start(
-                    state,
-                    &device,
-                    &version,
-                    flow::Trigger::Notify(notification),
-                    reply,
-                )
-                .await?;
             }
-            Ok(m @ (message::Inbound::Response { .. } | message::Inbound::Error { .. })) => {
-                Box::pin(flow::resume(state, &device, m)).await?;
+            match message::decode(&payload) {
+                Ok(message::Inbound::Notify {
+                    msg_id,
+                    subscription_id,
+                    send_resp,
+                    notification,
+                }) => {
+                    if send_resp {
+                        let resp = message::encode_notify_resp(&msg_id, &subscription_id);
+                        if let Err(e) = send_msg(state, &device, &version, resp).await {
+                            tracing::warn!(device = %device, error = %e, "NotifyResp not sent");
+                        }
+                    }
+                    flow::start(
+                        state,
+                        &device,
+                        &version,
+                        flow::Trigger::Notify(notification),
+                        reply,
+                    )
+                    .await?;
+                }
+                Ok(m @ (message::Inbound::Response { .. } | message::Inbound::Error { .. })) => {
+                    Box::pin(flow::resume(state, &device, m)).await?;
+                }
+                Err(e) => tracing::warn!(device = %device, error = %e, "undecodable USP msg"),
             }
-            Err(e) => tracing::warn!(device = %device, error = %e, "undecodable USP msg"),
-        },
+        }
     }
     Ok(Some(device))
 }

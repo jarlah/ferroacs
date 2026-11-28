@@ -126,15 +126,17 @@ pub async fn downloads_available(pool: &PgPool, limit: i64) -> StorageResult<boo
     Ok(used < limit)
 }
 
-/// Takes a download slot for `device`. Under concurrent admission the limit can be exceeded by
-/// at most the number of nodes admitting at the same instant; it is a bandwidth guard, not a
-/// hard invariant.
+/// Takes a download slot for `device`, serialised with a transaction-scoped advisory lock so the
+/// cluster-wide limit is respected under concurrent admission (SD-25).
 pub async fn acquire_download_slot(
     tx: &mut Transaction<'_, Postgres>,
     device: &DeviceId,
     limit: i64,
     ttl: Duration,
 ) -> StorageResult<bool> {
+    sqlx::query!("SELECT pg_advisory_xact_lock(747100001)")
+        .execute(&mut **tx)
+        .await?;
     Ok(sqlx::query_scalar!(
         r#"INSERT INTO download_slots (device_id, expires_at)
            SELECT $1, now() + make_interval(secs => $3)

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT params -> $2 ->> 'v' AS \"v!\"\n           FROM devices\n           WHERE unit_type_id = $1\n             AND params ? $2\n             AND coalesce(params -> $2 ->> 'v', '') <> ''\n           ORDER BY 1\n           LIMIT 1000",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "v!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9807706231d6bbbbd6c08b5e5d10819c22a1f41125e5b5e0b27dae6991bbff2e"
+}

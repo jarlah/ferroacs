@@ -26,28 +26,50 @@ pub async fn enqueue(pool: &PgPool, device: &DeviceId, reason: &str) -> StorageR
     Ok(())
 }
 
-/// KICK job: enqueue every device of the group that has not been kicked by this job yet, and
-/// record their runs as started. Returns how many were enqueued.
+/// KICK job: enqueue every device of the group due for a kick (first run, or next repeat once
+/// `repeat_interval_secs` has elapsed and `runs < repeat_count`, C-07), and record their runs as
+/// started. Returns how many were enqueued.
 pub async fn enqueue_kick_job(
     pool: &PgPool,
     job: JobId,
     group: GroupId,
+    repeat_count: Option<u32>,
+    repeat_interval_secs: Option<u32>,
     now: OffsetDateTime,
 ) -> StorageResult<u64> {
+    let rep_count = repeat_count.and_then(|v| i32::try_from(v).ok());
+    let rep_interval = repeat_interval_secs.and_then(|v| i32::try_from(v).ok());
     let mut tx = pool.begin().await?;
     let n = sqlx::query!(
         r#"WITH targets AS (
-               SELECT d.device_id FROM devices d JOIN groups g ON g.unit_type_id = d.unit_type_id
+               SELECT d.device_id
+               FROM devices d
+               JOIN groups g ON g.unit_type_id = d.unit_type_id
+               LEFT JOIN job_devices jd ON jd.job_id = $1 AND jd.device_id = d.device_id
                WHERE g.id = $2 AND d.params @@ g.jsonpath::jsonpath
-                 AND NOT EXISTS (SELECT 1 FROM job_devices jd WHERE jd.job_id = $1 AND jd.device_id = d.device_id)
+                 AND (
+                     jd.device_id IS NULL
+                     OR (
+                         $4::int IS NOT NULL AND $5::int IS NOT NULL
+                         AND jd.status <> 'started'
+                         AND jd.runs < $4
+                         AND jd.started_at + make_interval(secs => $5) <= $3
+                     )
+                 )
                LIMIT 50000),
            runs AS (
                INSERT INTO job_devices (job_id, device_id, status, runs, started_at)
-               SELECT $1, device_id, 'started', 1, $3 FROM targets RETURNING device_id)
+               SELECT $1, device_id, 'started', 1, $3 FROM targets
+               ON CONFLICT (job_id, device_id) DO UPDATE
+                 SET status = 'started', runs = job_devices.runs + 1,
+                     started_at = $3, finished_at = NULL, reason = NULL
+               RETURNING device_id)
            INSERT INTO cr_queue (device_id, reason, job_id) SELECT device_id, 'kick job', $1 FROM runs"#,
         job as JobId,
         group as GroupId,
         now,
+        rep_count,
+        rep_interval,
     )
     .execute(&mut *tx)
     .await?

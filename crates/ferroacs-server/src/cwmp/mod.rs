@@ -9,13 +9,14 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use ferroacs_cwmp::message::{self, Body, CwmpFault, Envelope, EventCode, Inform};
+use ferroacs_cwmp::message::{self, Body, CwmpFault, Envelope, EventCode, Inform, WriteOptions};
 use ferroacs_cwmp::session::{self, Incoming, Lifted, Stored};
-use ferroacs_model::device::Protocol;
+use ferroacs_model::device::{Protocol, Quirk};
 use ferroacs_model::ids::{CommandKey, DeviceId, ParameterKey, SoftwareVersion};
 use ferroacs_model::job::{DeviceEvent, DeviceFault};
 use ferroacs_model::param::DataModelRoot;
 use ferroacs_storage::devices::{self, Reported};
+use ferroacs_storage::events;
 use ferroacs_storage::sessions::{self, SessionId};
 use time::OffsetDateTime;
 
@@ -26,9 +27,13 @@ use flow::{Data, Next, Phase};
 
 const COOKIE: &str = "ferroacs_sid";
 
-fn xml_response(env: &Envelope, sid: Option<SessionId>) -> Response {
-    let body = message::write(env);
-    let mut resp = (StatusCode::OK, body).into_response();
+fn xml_response_body(
+    env: &Envelope,
+    sid: Option<SessionId>,
+    opts: WriteOptions,
+) -> (Response, String) {
+    let body = message::write_with(env, opts);
+    let mut resp = (StatusCode::OK, body.clone()).into_response();
     let h = resp.headers_mut();
     h.insert(
         header::CONTENT_TYPE,
@@ -39,7 +44,35 @@ fn xml_response(env: &Envelope, sid: Option<SessionId>) -> Response {
     {
         h.insert(header::SET_COOKIE, v);
     }
-    resp
+    (resp, body)
+}
+
+fn xml_response(env: &Envelope, sid: Option<SessionId>) -> Response {
+    xml_response_body(env, sid, WriteOptions::default()).0
+}
+
+async fn log_exchange(
+    state: &AppState,
+    device: &DeviceId,
+    debug: bool,
+    incoming: bool,
+    body: &str,
+) {
+    if !debug {
+        return;
+    }
+    if let Err(e) = events::session_log(&state.pool, device, incoming, body).await {
+        tracing::warn!(%device, error = %e, "session_log insert failed");
+    }
+}
+
+fn has_invalid_xml_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        !(matches!(c, '\t' | '\n' | '\r')
+            || ('\u{20}'..='\u{D7FF}').contains(&c)
+            || ('\u{E000}'..='\u{FFFD}').contains(&c)
+            || ('\u{10000}'..='\u{10FFFF}').contains(&c))
+    })
 }
 
 fn no_content() -> Response {
@@ -70,7 +103,7 @@ pub async fn handle(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    match handle_inner(&state, peer, &headers, &body).await {
+    match Box::pin(handle_inner(&state, peer, &headers, &body)).await {
         Ok(r) => r,
         Err(e) => internal(&e),
     }
@@ -105,7 +138,7 @@ async fn handle_inner(
             if let Some(challenge) = authenticate(state, headers, "POST").await? {
                 return Ok(challenge);
             }
-            on_inform(state, version, request_id, *inform, client_ip).await
+            on_inform(state, version, request_id, *inform, client_ip, &text).await
         }
         Ok(Incoming::Request(req)) => {
             let Some((sid, stored)) = load_session(state, headers, &client_ip).await? else {
@@ -116,12 +149,20 @@ async fn handle_inner(
                     "no session; send Inform first",
                 ));
             };
+            let device = stored.data.device_id.clone();
+            let debug = stored.data.debug;
+            let opts = WriteOptions {
+                next_level_numeric: stored.data.next_level_numeric,
+            };
+            log_exchange(state, &device, debug, true, &text).await;
             match stored.lift() {
                 Lifted::CpeTurn(mut s) => {
                     record_cpe_request(&mut s.data, &req);
                     let (s, env) = s.on_request(&req, request_id);
                     sessions::update(&state.pool, sid, &s.store()).await?;
-                    Ok(xml_response(&env, None))
+                    let (resp, out) = xml_response_body(&env, None, opts);
+                    log_exchange(state, &device, debug, false, &out).await;
+                    Ok(resp)
                 }
                 Lifted::Awaiting(s) => {
                     // A CPE request while the ACS awaits a response violates §3.7.
@@ -131,19 +172,43 @@ async fn handle_inner(
                         "CPE request while ACS awaited a response",
                     )
                     .await?;
+                    log_exchange(state, &device, debug, false, "(204 No Content)").await;
                     Ok(no_content())
                 }
             }
         }
-        Ok(Incoming::Response(body)) => {
+        Ok(Incoming::Response(mut body)) => {
             let Some((_, stored)) = load_session(state, headers, &client_ip).await? else {
                 return Ok(no_content());
             };
+            let device = stored.data.device_id.clone();
+            let debug = stored.data.debug;
+            let opts = WriteOptions {
+                next_level_numeric: stored.data.next_level_numeric,
+            };
+            log_exchange(state, &device, debug, true, &text).await;
+            if stored.data.xml_char_filter
+                && has_invalid_xml_char(&text)
+                && let Ok(filtered) = message::parse(&text, true)
+                && let Ok(Incoming::Response(b)) = Incoming::classify(filtered.body)
+            {
+                body = b;
+            }
             match stored.lift() {
                 Lifted::Awaiting(s) => match s.on_response(body) {
-                    Ok((s, resp)) => drive(state, flow::step(state, s, Some(resp)).await?).await,
+                    Ok((s, resp)) => {
+                        drive(
+                            state,
+                            &device,
+                            debug,
+                            opts,
+                            flow::step(state, s, Some(resp)).await?,
+                        )
+                        .await
+                    }
                     Err((finished, e)) => {
                         end_with_error(state, finished.data, &e.to_string()).await?;
+                        log_exchange(state, &device, debug, false, "(204 No Content)").await;
                         Ok(no_content())
                     }
                 },
@@ -154,6 +219,7 @@ async fn handle_inner(
                         "response without outstanding request",
                     )
                     .await?;
+                    log_exchange(state, &device, debug, false, "(204 No Content)").await;
                     Ok(no_content())
                 }
             }
@@ -181,14 +247,25 @@ fn fault_response(
     r
 }
 
-async fn drive(state: &AppState, next: Next) -> anyhow::Result<Response> {
+async fn drive(
+    state: &AppState,
+    device: &DeviceId,
+    debug: bool,
+    opts: WriteOptions,
+    next: Next,
+) -> anyhow::Result<Response> {
     match next {
         Next::Send(boxed) => {
             let (env, stored) = *boxed;
             sessions::update(&state.pool, stored.data.sid(), &stored).await?;
-            Ok(xml_response(&env, None))
+            let (resp, out) = xml_response_body(&env, None, opts);
+            log_exchange(state, device, debug, false, &out).await;
+            Ok(resp)
         }
-        Next::Done => Ok(no_content()),
+        Next::Done => {
+            log_exchange(state, device, debug, false, "(204 No Content)").await;
+            Ok(no_content())
+        }
     }
 }
 
@@ -212,8 +289,23 @@ async fn on_empty(
     let Some((_, stored)) = load_session(state, headers, client_ip).await? else {
         return Ok(no_content());
     };
+    let device = stored.data.device_id.clone();
+    let debug = stored.data.debug;
+    let opts = WriteOptions {
+        next_level_numeric: stored.data.next_level_numeric,
+    };
+    log_exchange(state, &device, debug, true, "(empty POST)").await;
     match stored.lift() {
-        Lifted::CpeTurn(s) => drive(state, flow::step(state, s.on_empty(), None).await?).await,
+        Lifted::CpeTurn(s) => {
+            drive(
+                state,
+                &device,
+                debug,
+                opts,
+                flow::step(state, s.on_empty(), None).await?,
+            )
+            .await
+        }
         Lifted::Awaiting(s) => {
             end_with_error(
                 state,
@@ -221,6 +313,7 @@ async fn on_empty(
                 "empty POST while a response was outstanding",
             )
             .await?;
+            log_exchange(state, &device, debug, false, "(204 No Content)").await;
             Ok(no_content())
         }
     }
@@ -409,17 +502,46 @@ async fn on_inform(
     request_id: Option<String>,
     inform: Inform,
     client_ip: String,
+    raw_body: &str,
 ) -> anyhow::Result<Response> {
     let id = DeviceId::from_cwmp(
         &inform.device_id.oui,
         inform.device_id.product_class.as_ref(),
         &inform.device_id.serial_number,
     );
-    let facts = facts_from_inform(&inform, &client_ip);
+    let mut facts = facts_from_inform(&inform, &client_ip);
     let mut bundle = devices::load_bundle(&state.pool, &id).await?;
     if bundle.is_none() && register(state, &id, &inform).await? {
         bundle = devices::load_bundle(&state.pool, &id).await?;
     }
+    let debug = bundle
+        .as_ref()
+        .and_then(|b| b.debug_until)
+        .is_some_and(|t| t > OffsetDateTime::now_utc());
+    let (mut xml_char_filter, mut next_level_numeric) = (false, false);
+    if let Some(b) = bundle.as_ref() {
+        let ut = state
+            .unit_types
+            .get(&state.pool, b.unit_type_id, b.unit_type_version)
+            .await?;
+        let quirks = ut.quirks_for(
+            facts
+                .reported
+                .software_version
+                .as_ref()
+                .or(b.software_version.as_ref()),
+        );
+        xml_char_filter = quirks.has(Quirk::XmlCharFilter);
+        next_level_numeric = quirks.has(Quirk::NextLevel0InGpn);
+        if xml_char_filter
+            && has_invalid_xml_char(raw_body)
+            && let Ok(filtered) = message::parse(raw_body, true)
+            && let Body::Inform(clean) = filtered.body
+        {
+            facts = facts_from_inform(&clean, &client_ip);
+        }
+    }
+    log_exchange(state, &id, debug, true, raw_body).await;
     let sid = SessionId::new();
     let phase = if bundle.is_some() {
         Phase::Start
@@ -441,10 +563,15 @@ async fn on_inform(
         job: None,
         job_ok_on_success: false,
         bundle: bundle.map(Box::new),
+        debug,
+        xml_char_filter,
+        next_level_numeric,
     };
     let (s, env) = session::accept_inform(version, request_id, data);
     sessions::insert(&state.pool, sid, &id, Some(&client_ip), &s.store()).await?;
     // Newest session wins (docs/adr/0017-locking.md).
     sessions::supersede(&state.pool, &id, sid).await?;
-    Ok(xml_response(&env, Some(sid)))
+    let (resp, out) = xml_response_body(&env, Some(sid), WriteOptions { next_level_numeric });
+    log_exchange(state, &id, debug, false, &out).await;
+    Ok(resp)
 }

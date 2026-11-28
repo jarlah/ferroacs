@@ -256,3 +256,189 @@ async fn spooled_messages_are_replayed(pool: PgPool) {
     assert_eq!(rows.len(), 2);
     assert!(!server.state.config.spool_dir.join("syslog.jsonl").exists());
 }
+
+/// Minimal in-process SMTP sink for testing T-03 trigger e-mails.
+async fn start_mock_smtp() -> (u16, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let captured: Arc<Mutex<Vec<String>>> = Arc::default();
+    let out = Arc::clone(&captured);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let out = Arc::clone(&out);
+            tokio::spawn(async move {
+                let (r, mut w) = stream.into_split();
+                let mut r = BufReader::new(r);
+                let _ = w.write_all(b"220 ferroacs-test.local ESMTP\r\n").await;
+                let mut line = String::new();
+                let mut in_data = false;
+                let mut msg = String::new();
+                while r.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    if in_data {
+                        if line == ".\r\n" || line == ".\n" {
+                            in_data = false;
+                            out.lock().unwrap().push(std::mem::take(&mut msg));
+                            let _ = w.write_all(b"250 OK\r\n").await;
+                        } else {
+                            msg.push_str(&line);
+                        }
+                    } else {
+                        let up = line.to_ascii_uppercase();
+                        if up.starts_with("EHLO") || up.starts_with("HELO") {
+                            let _ = w.write_all(b"250-ferroacs-test.local\r\n250 OK\r\n").await;
+                        } else if up.starts_with("MAIL FROM") || up.starts_with("RCPT TO") {
+                            let _ = w.write_all(b"250 OK\r\n").await;
+                        } else if up.starts_with("DATA") {
+                            in_data = true;
+                            let _ = w
+                                .write_all(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                                .await;
+                        } else if up.starts_with("QUIT") {
+                            let _ = w.write_all(b"221 Bye\r\n").await;
+                            break;
+                        } else {
+                            let _ = w.write_all(b"250 OK\r\n").await;
+                        }
+                    }
+                    line.clear();
+                }
+            });
+        }
+    });
+    (port, captured)
+}
+
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn trigger_email_and_start_job_actions(pool: PgPool) {
+    use ferroacs_model::ids::JobName;
+    use ferroacs_model::job::{JobKind, JobStatus};
+    use ferroacs_storage::jobs_admin::{self, JobInput};
+
+    let (smtp_port, mails) = start_mock_smtp().await;
+    let mut cfg = common::config();
+    cfg.smtp = Some(ferroacs_server::config::SmtpConfig {
+        host: "127.0.0.1".into(),
+        port: smtp_port,
+        from: "acs@ferroacs.test".into(),
+        username: None,
+        password: None,
+        security: "none".into(),
+    });
+    let server = common::start(pool.clone(), cfg).await;
+    let mut cpe = common::cpe(&server, "SMTP1");
+    cpe.session(&[]).await.unwrap();
+    let ut = unit_types::by_name(&pool, &UnitTypeName::try_from("SimGW").unwrap())
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let g = groups::create(
+        &pool,
+        ut,
+        &GroupInput {
+            name: GroupName::try_from("all-smtp").unwrap(),
+            description: String::new(),
+            parent_id: None,
+            profile_id: None,
+            filter: GroupFilter::all(),
+        },
+    )
+    .await
+    .unwrap();
+    let ready_job = jobs_admin::create(
+        &pool,
+        ut,
+        &JobInput {
+            name: JobName::try_from("auto-reboot").unwrap(),
+            description: String::new(),
+            group_id: g,
+            kind: JobKind::Restart,
+            class: None,
+            file_id: None,
+            params: std::collections::BTreeMap::default(),
+            stop_rules: "".parse().unwrap(),
+            unconfirmed_timeout_secs: 600,
+            depends_on: None,
+            repeat_count: None,
+            repeat_interval_secs: None,
+            stages: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        jobs_admin::get(&pool, ready_job).await.unwrap().status,
+        JobStatus::Ready
+    );
+
+    let ev = syslog::create_event(
+        &pool,
+        ut,
+        &SyslogEventInput {
+            event_no: 200,
+            name: Name::try_from("overheat").unwrap(),
+            description: String::new(),
+            group_id: None,
+            expression: "overheat".parse().unwrap(),
+            store_policy: StorePolicy::Store,
+            delete_limit: None,
+        },
+    )
+    .await
+    .unwrap();
+    let trig = syslog::create_trigger(
+        &pool,
+        ut,
+        &TriggerInput {
+            name: Name::try_from("thermal-alert").unwrap(),
+            description: String::new(),
+            kind: TriggerKind::Basic,
+            notify: NotifyType::Alarm,
+            active: true,
+            group_id: None,
+            parent_id: None,
+            syslog_event_id: Some(ev),
+            eval_period_minutes: 15,
+            notify_interval_hours: Some(1),
+            thresholds: Thresholds {
+                no_events: Some(1),
+                no_events_per_device: None,
+                no_devices: None,
+            },
+            actions: vec![
+                TriggerAction::Email {
+                    to: vec!["ops@ferroacs.test".into()],
+                },
+                TriggerAction::StartJob { job_id: ready_job },
+            ],
+        },
+    )
+    .await
+    .unwrap();
+
+    send(&server, &["<11>Nov 28 12:00:00 SMTP1 sensor: cpu overheat"]).await;
+    let r = ferroacs_server::triggers::evaluate(&server.state, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    assert_eq!(r.notified.len(), 1, "{r:?}");
+
+    // T-03: email received by mock SMTP sink.
+    {
+        let received = mails.lock().unwrap();
+        assert_eq!(received.len(), 1, "{received:?}");
+        assert!(
+            received[0].contains("thermal-alert") && received[0].contains("ops@ferroacs.test"),
+            "{}",
+            received[0]
+        );
+    }
+    // T-04: StartJob action transitioned the job from Ready -> Started.
+    assert_eq!(
+        jobs_admin::get(&pool, ready_job).await.unwrap().status,
+        JobStatus::Started
+    );
+    let releases = syslog::releases(&pool, trig, 10).await.unwrap();
+    assert!(releases[0].action_results.to_string().contains("\"sent\""));
+}

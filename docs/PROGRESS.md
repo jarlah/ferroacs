@@ -47,20 +47,37 @@ Last fix: SD-30 (USP firmware verification race). Test settle window widened for
 `e2e_usp` (it was flaky only under full-suite load) — re-run the suite ~5x to confirm.
 
 ## Next
-Done since the UI milestone (2026-11-28): cargo-deny (`just check` green), USP golden tests
-(protoc-encoded fixtures; fixed Delete/Error/Set decoding and map ordering), Prometheus
-/metrics, count snapshots + TSL-less retention, load test + docs/PERFORMANCE.md (fixed the
-session-table hot path, migration 0006), UI editors/titles/sidebar, e2e_admin, parity walk
-(2 rows ⬜: D-04 generate, J-18 delete old jobs), Docker compose + `just run`.
+All definition-of-done items in `docs/PARITY.md` are ✅ (0 🟡, 0 ⬜ remaining).
 
-1. DONE 2026-11-28: interop suite passes (`just interop`): SimulaTR69 (CWMP: discovery with
-   digest auth, read, SPV after connection request, reboot confirmed by BOOT) and OB-USP-Agent
-   (USP over WebSocket: onboarding, discovery, Set). It found the stored-tree bug (fixed).
-   Not yet covered: obuspa over MQTT, firmware download with either client.
-2. MQTT over TLS (rumqttc TLS feature disabled for cargo-deny; needs a current rustls).
-3. Partial parity rows (🟡): conversation log (P-21), remaining quirks (P-20), unit type
-   import (D-13), J-18 old-job cleanup, D-04 generate; tests for SD-08/SD-19 status 1, J-12
-   chains, J-17 download-limit concurrency, T-03 email, C-03 CR host rewrite.
+Done (2026-11-28):
+- cargo-deny (`just check` green), USP golden tests (protoc-encoded fixtures; fixed Delete/Error/Set
+  decoding and map ordering), Prometheus /metrics, count snapshots + TSL-less retention, load test +
+  `docs/PERFORMANCE.md` (fixed the session-table hot path, migration 0006), UI editors/titles/sidebar,
+  `e2e_admin`, Docker compose + `just run`.
+- Interop suite (`just interop`): SimulaTR69 (CWMP: discovery with digest auth, read, SPV after
+  connection request, reboot confirmed by BOOT, firmware download job with `TransferComplete` and
+  version update to `2.0.0`), OB-USP-Agent over WebSocket (onboarding, discovery, Set), and
+  OB-USP-Agent over MQTT 5 via `mosquitto` (onboarding, discovery, Set).
+- MQTT over TLS + mTLS (`[usp.mqtt.tls]` via `rustls` 0.23 + `tokio-rustls` loopback bridge, keeping
+  `cargo deny check` green without `rumqttc`'s older `rustls-webpki`/`rustls-pemfile`; tested in
+  `e2e_usp::usp_over_mqtt_tls` against a real mTLS `mosquitto` broker).
+- Remaining parity features & tests (all rows in `docs/PARITY.md` now ✅):
+  - Conversation log (P-21): CWMP + USP raw exchanges written to `session_log` while `debug_until`
+    is active; `POST /devices/{id}/action` (`debug`), `GET /devices/{id}/session-log`, CLI `device debug`
+    and `device session-log`.
+  - Remaining quirks (P-20): `xml_char_filter`, `ignore_vendor_config_file`, `next_level_0_in_gpn`
+    wired and tested; `PUT /unit-types/{id}/quirks`, CLI `unit-type set-quirks`; fixed serde rename
+    for `next_level_0_in_gpn`.
+  - Unit type import (D-13): `POST /unit-types/import` and CLI `unit-type import` (schema, quirks,
+    profiles, topologically ordered parent/child groups).
+  - Old-job cleanup (J-18): `maintenance::delete_old_jobs` (`job_retention_days`, default 90).
+  - Parameter generation/validation (D-04): `ferroacs param generate --from-device`, `generate-enum`,
+    `validate` (+ REST endpoints).
+  - Repeatable KICK jobs (C-07) wired in `cr_queue::enqueue_kick_job`; strict concurrent download
+    slot guard (J-17 / SD-25) via transaction advisory lock; SD-08 SPV status 1 schedules Reboot
+    for `B`-flagged params; SD-18 missing PII skips PII in GPV/SPV while logging defect.
+  - E2E tests added for SD-08, SD-18/P-10, SD-19, P-15, P-17, D-15, J-12, J-17, J-18, C-03, C-07,
+    T-03 (in-process SMTP sink), and T-04 (`StartJob`).
 
 ## Decisions log
 - ADR-0016: version-keyed memo for unit type snapshots.
