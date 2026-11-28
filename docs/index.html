@@ -8,13 +8,18 @@
   <meta property="og:title" content="ferroacs — TR-069 &amp; TR-369 Auto Configuration Server in Rust">
   <meta property="og:description" content="One stateless Rust binary + PostgreSQL/TimescaleDB. 3,322 sessions/s, 2.7 ms p50 burst latency, full CWMP &amp; USP support.">
   <meta property="og:image" content="screenshots/dashboard-desktop-light.png">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
   <header class="nav">
     <div class="wrap nav-inner">
       <a class="brand" href="#top">
-        <span class="brand-mark">F</span>
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13 2 3 14h9l-1 8 10-12h-9z"/>
+          </svg>
+        </span>
         <span>ferroacs</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
