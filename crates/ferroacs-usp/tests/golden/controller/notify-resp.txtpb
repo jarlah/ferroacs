@@ -1,0 +1,11 @@
+header {
+  msg_id: "boot-1"
+  msg_type: NOTIFY_RESP
+}
+body {
+  response {
+    notify_resp {
+      subscription_id: "ferroacs-boot"
+    }
+  }
+}

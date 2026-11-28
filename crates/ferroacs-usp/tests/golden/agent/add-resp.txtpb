@@ -1,0 +1,4 @@
+header { msg_id: "add-1" msg_type: ADD_RESP }
+body { response { add_resp {
+  created_obj_results { requested_path: "Device.WiFi.SSID." oper_status { oper_success { instantiated_path: "Device.WiFi.SSID.3." unique_keys { key: "Alias" value: "cpe-3" } } } }
+} } }

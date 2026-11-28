@@ -1,0 +1,23 @@
+{
+  "Response": {
+    "msg_id": "gsdm-1",
+    "resp": {
+      "GetSupportedDm": {
+        "params": [
+          [
+            "Device.DeviceInfo.SoftwareVersion",
+            false
+          ],
+          [
+            "Device.WiFi.SSID.{i}.Enable",
+            true
+          ],
+          [
+            "Device.WiFi.SSID.{i}.SSID",
+            true
+          ]
+        ]
+      }
+    }
+  }
+}

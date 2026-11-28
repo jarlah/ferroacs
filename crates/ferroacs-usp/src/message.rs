@@ -1,6 +1,6 @@
 //! USP Msg views and builders (controller side, plus helpers the simulator uses).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use ferroacs_model::ids::CommandKey;
 use ferroacs_model::job::{DeviceEvent, DeviceFault};
@@ -130,7 +130,10 @@ pub enum Resp {
         created: Vec<String>,
         failures: Vec<(String, u32, String)>,
     },
-    Delete,
+    /// Per-path failures (empty = all deleted).
+    Delete {
+        failures: Vec<(String, u32, String)>,
+    },
     Other(String),
 }
 
@@ -151,10 +154,13 @@ pub enum Inbound {
         msg_id: String,
         code: u32,
         message: String,
+        /// Per-parameter detail: `(path, code, message)`. An atomic Set (`allow_partial = false`)
+        /// reports its failures here (TR-369 Set: Error with `param_errs`).
+        param_errs: Vec<(String, u32, String)>,
     },
 }
 
-fn sorted(m: HashMap<String, String>) -> BTreeMap<String, String> {
+fn sorted(m: impl IntoIterator<Item = (String, String)>) -> BTreeMap<String, String> {
     m.into_iter().collect()
 }
 
@@ -184,6 +190,11 @@ pub fn decode(payload: &[u8]) -> Result<Inbound, MsgError> {
             msg_id,
             code: e.err_code,
             message: e.err_msg,
+            param_errs: e
+                .param_errs
+                .into_iter()
+                .map(|p| (p.param_path, p.err_code, p.err_msg))
+                .collect(),
         }),
     }
 }
@@ -308,7 +319,21 @@ fn response(r: Option<RespType>) -> Resp {
             for u in s.updated_obj_results {
                 if let Some(OperStatus::OperFailure(f)) = u.oper_status.and_then(|o| o.oper_status)
                 {
-                    failures.push((u.requested_path, f.err_code, f.err_msg));
+                    // Report the per-parameter reasons when the agent gives them; they are what
+                    // an operator needs ("SSID: invalid value"), the object-level code is generic.
+                    let before = failures.len();
+                    for inst in f.updated_inst_failures {
+                        for pe in inst.param_errs {
+                            failures.push((
+                                format!("{}{}", inst.affected_path, pe.param),
+                                pe.err_code,
+                                pe.err_msg,
+                            ));
+                        }
+                    }
+                    if failures.len() == before {
+                        failures.push((u.requested_path, f.err_code, f.err_msg));
+                    }
                 }
             }
             Resp::Set { failures }
@@ -342,7 +367,26 @@ fn response(r: Option<RespType>) -> Resp {
             }
             Resp::Add { created, failures }
         }
-        Some(RespType::DeleteResp(_)) => Resp::Delete,
+        Some(RespType::DeleteResp(d)) => {
+            use pb::delete_resp::deleted_object_result::operation_status::OperStatus;
+            let mut failures = Vec::new();
+            for r in d.deleted_obj_results {
+                match r.oper_status.and_then(|o| o.oper_status) {
+                    Some(OperStatus::OperFailure(f)) => {
+                        failures.push((r.requested_path, f.err_code, f.err_msg));
+                    }
+                    Some(OperStatus::OperSuccess(ok)) => {
+                        failures.extend(
+                            ok.unaffected_path_errs
+                                .into_iter()
+                                .map(|e| (e.unaffected_path, e.err_code, e.err_msg)),
+                        );
+                    }
+                    None => {}
+                }
+            }
+            Resp::Delete { failures }
+        }
         Some(other) => Resp::Other(format!("{other:?}").chars().take(40).collect()),
         None => Resp::Other(String::new()),
     }

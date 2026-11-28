@@ -1,0 +1,12 @@
+{
+  "Response": {
+    "msg_id": "op-2",
+    "resp": {
+      "Operate": {
+        "result": {
+          "Ok": null
+        }
+      }
+    }
+  }
+}

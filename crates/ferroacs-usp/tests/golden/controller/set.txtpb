@@ -1,0 +1,31 @@
+header {
+  msg_id: "ferroacs-3"
+  msg_type: SET
+}
+body {
+  request {
+    set {
+      update_objs {
+        obj_path: "Device.ManagementServer."
+        param_settings {
+          param: "PeriodicInformInterval"
+          value: "86400"
+          required: true
+        }
+      }
+      update_objs {
+        obj_path: "Device.WiFi.SSID.1."
+        param_settings {
+          param: "SSID"
+          value: "home-net"
+          required: true
+        }
+        param_settings {
+          param: "Enable"
+          value: "true"
+          required: true
+        }
+      }
+    }
+  }
+}

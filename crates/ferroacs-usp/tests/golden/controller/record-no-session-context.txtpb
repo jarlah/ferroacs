@@ -1,0 +1,6 @@
+version: "1.5"
+to_id: "os::00D09E-SIM0000000001"
+from_id: "proto::ferroacs"
+no_session_context {
+  payload: "\n\016\n\nferroacs-1\020\001\0221\n/\n-\n\022Device.DeviceInfo.\n\027Device.WiFi.SSID.*.SSID"
+}

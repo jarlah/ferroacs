@@ -1,0 +1,19 @@
+header { msg_id: "gsdm-1" msg_type: GET_SUPPORTED_DM_RESP }
+body { response { get_supported_dm_resp {
+  req_obj_results {
+    req_obj_path: "Device."
+    data_model_inst_uri: "urn:broadband-forum-org:tr-181-2-17-0-usp"
+    supported_objs {
+      supported_obj_path: "Device.DeviceInfo."
+      access: OBJ_READ_ONLY
+      supported_params { param_name: "SoftwareVersion" access: PARAM_READ_ONLY value_type: PARAM_STRING }
+    }
+    supported_objs {
+      supported_obj_path: "Device.WiFi.SSID.{i}."
+      access: OBJ_ADD_DELETE
+      is_multi_instance: true
+      supported_params { param_name: "SSID" access: PARAM_READ_WRITE value_type: PARAM_STRING }
+      supported_params { param_name: "Enable" access: PARAM_READ_WRITE value_type: PARAM_BOOLEAN }
+    }
+  }
+} } }

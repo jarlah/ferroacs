@@ -52,7 +52,7 @@ impl Kind {
                 | (Self::Set, Resp::Set { .. })
                 | (Self::Operate, Resp::Operate { .. })
                 | (Self::Add, Resp::Add { .. })
-                | (Self::Delete, Resp::Delete)
+                | (Self::Delete, Resp::Delete { .. })
         )
     }
 }
@@ -65,6 +65,7 @@ pub enum Outcome {
     Error {
         code: u32,
         message: String,
+        param_errs: Vec<(String, u32, String)>,
     },
 }
 
@@ -133,7 +134,15 @@ impl<D> Round<Awaiting, D> {
                 msg_id,
                 code,
                 message,
-            } => (msg_id, Outcome::Error { code, message }),
+                param_errs,
+            } => (
+                msg_id,
+                Outcome::Error {
+                    code,
+                    message,
+                    param_errs,
+                },
+            ),
             Inbound::Notify { .. } => return Err((self.data, RoundError::NotAResponse)),
         };
         if id != self.state.msg_id {
@@ -209,7 +218,7 @@ mod tests {
         let r = r.store().lift();
         let wrong = Inbound::Response {
             msg_id: id.clone(),
-            resp: Resp::Delete,
+            resp: Resp::Delete { failures: vec![] },
         };
         assert!(matches!(
             r.on_inbound(wrong),

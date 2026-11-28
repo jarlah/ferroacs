@@ -1,0 +1,23 @@
+header {
+  msg_id: "ferroacs-5"
+  msg_type: ADD
+}
+body {
+  request {
+    add {
+      create_objs {
+        obj_path: "Device.WiFi.SSID."
+        param_settings {
+          param: "Enable"
+          value: "true"
+          required: true
+        }
+        param_settings {
+          param: "SSID"
+          value: "guest"
+          required: true
+        }
+      }
+    }
+  }
+}

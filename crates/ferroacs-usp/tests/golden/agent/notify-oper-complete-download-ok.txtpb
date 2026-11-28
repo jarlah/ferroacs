@@ -1,0 +1,11 @@
+header { msg_id: "oc-1" msg_type: NOTIFY }
+body { request { notify {
+  subscription_id: "ferroacs-oc"
+  send_resp: true
+  oper_complete {
+    obj_path: "Device.DeviceInfo.FirmwareImage.2."
+    command_name: "Download()"
+    command_key: "job-42"
+    req_output_args { }
+  }
+} } }

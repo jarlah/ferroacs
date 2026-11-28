@@ -1,0 +1,17 @@
+{
+  "Response": {
+    "msg_id": "add-2",
+    "resp": {
+      "Add": {
+        "created": [],
+        "failures": [
+          [
+            "Device.WiFi.SSID.",
+            7021,
+            "Required parameter failed"
+          ]
+        ]
+      }
+    }
+  }
+}

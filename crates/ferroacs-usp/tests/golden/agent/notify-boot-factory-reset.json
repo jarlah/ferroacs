@@ -1,0 +1,15 @@
+{
+  "Notify": {
+    "msg_id": "boot-2",
+    "subscription_id": "ferroacs-boot",
+    "send_resp": true,
+    "notification": {
+      "Boot": {
+        "cause": "LocalFactoryReset",
+        "command_key": null,
+        "firmware_updated": false,
+        "params": {}
+      }
+    }
+  }
+}

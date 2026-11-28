@@ -1,0 +1,15 @@
+{
+  "Response": {
+    "msg_id": "op-3",
+    "resp": {
+      "Operate": {
+        "result": {
+          "Err": [
+            7022,
+            "Command failure"
+          ]
+        }
+      }
+    }
+  }
+}

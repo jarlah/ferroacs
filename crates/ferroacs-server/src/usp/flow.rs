@@ -539,7 +539,7 @@ async fn advance(
                         tracing::warn!(device = %device, ?f, "subscription not created");
                     }
                 }
-                if let Outcome::Error { code, message } = &o {
+                if let Outcome::Error { code, message, .. } = &o {
                     tracing::warn!(device = %device, code, message, "subscription Add failed");
                 }
                 if let Some(next) = remaining.pop() {
@@ -589,7 +589,7 @@ async fn advance(
                             r.data.finish.error = Some(format!("Get errors: {errors:?}"));
                         }
                     }
-                    Outcome::Error { code, message } => {
+                    Outcome::Error { code, message, .. } => {
                         r.data.finish.error = Some(format!("Get error {code}: {message}"));
                     }
                     Outcome::Ok(_) => {}
@@ -643,8 +643,24 @@ async fn advance(
                             result: Err((c, m)),
                         }),
                     ) => fail(&mut r.data, format!("Operate failed {c}: {m}")),
-                    (_, Outcome::Error { code, message }) => {
-                        fail(&mut r.data, format!("USP error {code}: {message}"));
+                    (
+                        _,
+                        Outcome::Error {
+                            code,
+                            message,
+                            param_errs,
+                        },
+                    ) => {
+                        let detail: Vec<String> = param_errs
+                            .iter()
+                            .map(|(p, c, m)| format!("{p}: {c} {m}"))
+                            .collect();
+                        let detail = if detail.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", detail.join("; "))
+                        };
+                        fail(&mut r.data, format!("USP error {code}: {message}{detail}"));
                     }
                     (a, Outcome::Ok(other)) => {
                         fail(&mut r.data, format!("unexpected {other:?} for {a:?}"));

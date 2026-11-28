@@ -1,0 +1,16 @@
+{
+  "Response": {
+    "msg_id": "del-2",
+    "resp": {
+      "Delete": {
+        "failures": [
+          [
+            "Device.WiFi.SSID.1.",
+            7015,
+            "Object not deletable"
+          ]
+        ]
+      }
+    }
+  }
+}

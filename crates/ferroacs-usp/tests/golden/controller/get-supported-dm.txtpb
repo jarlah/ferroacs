@@ -1,0 +1,14 @@
+header {
+  msg_id: "ferroacs-2"
+  msg_type: GET_SUPPORTED_DM
+}
+body {
+  request {
+    get_supported_dm {
+      obj_paths: "Device."
+      return_commands: true
+      return_events: true
+      return_params: true
+    }
+  }
+}

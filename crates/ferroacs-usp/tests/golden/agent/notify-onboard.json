@@ -1,0 +1,14 @@
+{
+  "Notify": {
+    "msg_id": "onboard-1",
+    "subscription_id": "",
+    "send_resp": true,
+    "notification": {
+      "OnBoard": {
+        "oui": "00D09E",
+        "product_class": "SimGW",
+        "serial": "SIM0000000001"
+      }
+    }
+  }
+}

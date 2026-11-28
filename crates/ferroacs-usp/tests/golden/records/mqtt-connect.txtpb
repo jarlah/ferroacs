@@ -1,0 +1,2 @@
+version: "1.5" to_id: "proto::ferroacs" from_id: "os::00D09E-SIM0000000001" payload_security: PLAINTEXT
+mqtt_connect { version: V5 subscribed_topic: "usp/agent/os::00D09E-SIM0000000001" }

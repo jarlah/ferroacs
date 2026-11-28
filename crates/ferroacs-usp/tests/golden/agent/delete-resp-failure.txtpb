@@ -1,0 +1,4 @@
+header { msg_id: "del-2" msg_type: DELETE_RESP }
+body { response { delete_resp {
+  deleted_obj_results { requested_path: "Device.WiFi.SSID.1." oper_status { oper_failure { err_code: 7015 err_msg: "Object not deletable" } } }
+} } }

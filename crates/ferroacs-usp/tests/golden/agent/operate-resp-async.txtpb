@@ -1,0 +1,4 @@
+header { msg_id: "op-2" msg_type: OPERATE_RESP }
+body { response { operate_resp {
+  operation_results { executed_command: "Device.DeviceInfo.FirmwareImage.2.Download()" req_obj_path: "Device.LocalAgent.Request.3." }
+} } }

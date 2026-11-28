@@ -1,0 +1,4 @@
+header { msg_id: "add-2" msg_type: ADD_RESP }
+body { response { add_resp {
+  created_obj_results { requested_path: "Device.WiFi.SSID." oper_status { oper_failure { err_code: 7021 err_msg: "Required parameter failed" } } }
+} } }

@@ -1,0 +1,34 @@
+{
+  "Response": {
+    "msg_id": "get-1",
+    "resp": {
+      "Get": {
+        "values": [
+          [
+            "Device.DeviceInfo.SerialNumber",
+            "SIM0000000001"
+          ],
+          [
+            "Device.DeviceInfo.SoftwareVersion",
+            "1.0.0"
+          ],
+          [
+            "Device.WiFi.SSID.1.SSID",
+            "home-net"
+          ],
+          [
+            "Device.WiFi.SSID.2.SSID",
+            "guest"
+          ]
+        ],
+        "errors": [
+          [
+            "Device.Nope.",
+            7026,
+            "Invalid path"
+          ]
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+header { msg_id: "boot-2" msg_type: NOTIFY }
+body { request { notify {
+  subscription_id: "ferroacs-boot"
+  send_resp: true
+  event {
+    obj_path: "Device."
+    event_name: "Boot!"
+    params { key: "Cause" value: "LocalFactoryReset" }
+    params { key: "CommandKey" value: "" }
+    params { key: "FirmwareUpdated" value: "false" }
+    params { key: "ParameterMap" value: "{}" }
+  }
+} } }

@@ -1,0 +1,13 @@
+{
+  "Response": {
+    "msg_id": "add-1",
+    "resp": {
+      "Add": {
+        "created": [
+          "Device.WiFi.SSID.3."
+        ],
+        "failures": []
+      }
+    }
+  }
+}

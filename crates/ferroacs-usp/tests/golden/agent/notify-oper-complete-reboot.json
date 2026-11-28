@@ -1,0 +1,17 @@
+{
+  "Notify": {
+    "msg_id": "oc-3",
+    "subscription_id": "ferroacs-oc",
+    "send_resp": true,
+    "notification": {
+      "OperationComplete": {
+        "obj_path": "Device.",
+        "command": "Reboot()",
+        "command_key": "kick-7",
+        "result": {
+          "Ok": {}
+        }
+      }
+    }
+  }
+}

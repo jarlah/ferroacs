@@ -1,0 +1,16 @@
+{
+  "Response": {
+    "msg_id": "set-2",
+    "resp": {
+      "Set": {
+        "failures": [
+          [
+            "Device.WiFi.SSID.1.SSID",
+            7012,
+            "Invalid value"
+          ]
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+
+1.5proto::ferroacsos::00D09E-SIM0000000001:êç
+
+
+boot-1Ø
+ÕBÒ
+ferroacs-boot¾
+Device.Boot!
+CauseRemoteReboot
+
+CommandKeyjob-42
+FirmwareUpdatedtruef
+ParameterMapV{"Device.DeviceInfo.SoftwareVersion":"2.0.0","Device.DeviceInfo.ProductClass":"SimGW"}

@@ -1,0 +1,10 @@
+{
+  "Response": {
+    "msg_id": "del-1",
+    "resp": {
+      "Delete": {
+        "failures": []
+      }
+    }
+  }
+}

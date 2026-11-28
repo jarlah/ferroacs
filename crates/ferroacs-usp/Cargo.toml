@@ -24,6 +24,7 @@ optional = true
 
 [dev-dependencies]
 proptest.workspace = true
+serde_json.workspace = true
 
 [[example]]
 name = "gen_proto"

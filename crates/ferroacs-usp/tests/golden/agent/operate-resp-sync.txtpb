@@ -1,0 +1,4 @@
+header { msg_id: "op-1" msg_type: OPERATE_RESP }
+body { response { operate_resp {
+  operation_results { executed_command: "Device.IP.Diagnostics.IPPing()" req_output_args { output_args { key: "SuccessCount" value: "4" } output_args { key: "AverageResponseTime" value: "12" } } }
+} } }

@@ -1,0 +1,2 @@
+version: "1.5" to_id: "proto::ferroacs" from_id: "os::00D09E-SIM0000000001" payload_security: PLAINTEXT
+no_session_context { payload: @agent/notify-boot.bin@ }

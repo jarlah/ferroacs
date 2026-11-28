@@ -1,0 +1,5 @@
+header { msg_id: "set-3" msg_type: ERROR }
+body { error {
+  err_code: 7004 err_msg: "Invalid arguments"
+  param_errs { param_path: "Device.WiFi.SSID.1.SSID" err_code: 7012 err_msg: "Value too long" }
+} }

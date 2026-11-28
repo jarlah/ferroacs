@@ -1,0 +1,18 @@
+# Partial success: one path resolves to two instances, one path errors (7026 invalid path).
+header { msg_id: "get-1" msg_type: GET_RESP }
+body { response { get_resp {
+  req_path_results {
+    requested_path: "Device.WiFi.SSID.*.SSID"
+    resolved_path_results { resolved_path: "Device.WiFi.SSID.1." result_params { key: "SSID" value: "home-net" } }
+    resolved_path_results { resolved_path: "Device.WiFi.SSID.2." result_params { key: "SSID" value: "guest" } }
+  }
+  req_path_results {
+    requested_path: "Device.DeviceInfo."
+    resolved_path_results {
+      resolved_path: "Device.DeviceInfo."
+      result_params { key: "SoftwareVersion" value: "1.0.0" }
+      result_params { key: "SerialNumber" value: "SIM0000000001" }
+    }
+  }
+  req_path_results { requested_path: "Device.Nope." err_code: 7026 err_msg: "Invalid path" }
+} } }

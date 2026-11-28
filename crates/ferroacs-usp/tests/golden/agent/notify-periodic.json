@@ -1,0 +1,8 @@
+{
+  "Notify": {
+    "msg_id": "periodic-1",
+    "subscription_id": "ferroacs-periodic",
+    "send_resp": false,
+    "notification": "Periodic"
+  }
+}

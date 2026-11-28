@@ -1,0 +1,4 @@
+header { msg_id: "del-1" msg_type: DELETE_RESP }
+body { response { delete_resp {
+  deleted_obj_results { requested_path: "Device.WiFi.SSID.3." oper_status { oper_success { affected_paths: "Device.WiFi.SSID.3." } } }
+} } }

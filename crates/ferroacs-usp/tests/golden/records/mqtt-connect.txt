@@ -1,0 +1,9 @@
+Connect {
+    from: EndpointId(
+        "os::00D09E-SIM0000000001",
+    ),
+    version: "1.5",
+    mqtt_topic: Some(
+        "usp/agent/os::00D09E-SIM0000000001",
+    ),
+}

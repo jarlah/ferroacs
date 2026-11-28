@@ -1,0 +1,6 @@
+header { msg_id: "vc-1" msg_type: NOTIFY }
+body { request { notify {
+  subscription_id: "ferroacs-vc"
+  send_resp: true
+  value_change { param_path: "Device.WiFi.SSID.1.SSID" param_value: "home-net" }
+} } }

@@ -1,0 +1,18 @@
+{
+  "Notify": {
+    "msg_id": "boot-1",
+    "subscription_id": "ferroacs-boot",
+    "send_resp": true,
+    "notification": {
+      "Boot": {
+        "cause": "RemoteReboot",
+        "command_key": "job-42",
+        "firmware_updated": true,
+        "params": {
+          "Device.DeviceInfo.ProductClass": "SimGW",
+          "Device.DeviceInfo.SoftwareVersion": "2.0.0"
+        }
+      }
+    }
+  }
+}

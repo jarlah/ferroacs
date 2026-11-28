@@ -1,0 +1,21 @@
+header {
+  msg_id: "ferroacs-4"
+  msg_type: OPERATE
+}
+body {
+  request {
+    operate {
+      command: "Device.DeviceInfo.FirmwareImage.2.Download()"
+      command_key: "job-42"
+      send_resp: true
+      input_args {
+        key: "AutoActivate"
+        value: "true"
+      }
+      input_args {
+        key: "URL"
+        value: "http://acs.example.com/files/fw-2.0.0.bin"
+      }
+    }
+  }
+}

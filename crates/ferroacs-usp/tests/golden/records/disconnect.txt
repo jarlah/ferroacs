@@ -1,0 +1,6 @@
+Disconnect {
+    from: EndpointId(
+        "os::00D09E-SIM0000000001",
+    ),
+    reason: "rebooting",
+}

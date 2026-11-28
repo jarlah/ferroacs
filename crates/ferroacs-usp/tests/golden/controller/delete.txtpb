@@ -1,0 +1,11 @@
+header {
+  msg_id: "ferroacs-6"
+  msg_type: DELETE
+}
+body {
+  request {
+    delete {
+      obj_paths: "Device.WiFi.SSID.3."
+    }
+  }
+}

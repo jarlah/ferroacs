@@ -1,0 +1,6 @@
+header { msg_id: "oc-3" msg_type: NOTIFY }
+body { request { notify {
+  subscription_id: "ferroacs-oc"
+  send_resp: true
+  oper_complete { obj_path: "Device." command_name: "Reboot()" command_key: "kick-7" req_output_args { } }
+} } }

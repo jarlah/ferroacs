@@ -1,0 +1,11 @@
+header { msg_id: "oc-2" msg_type: NOTIFY }
+body { request { notify {
+  subscription_id: "ferroacs-oc"
+  send_resp: true
+  oper_complete {
+    obj_path: "Device.DeviceInfo.FirmwareImage.2."
+    command_name: "Download()"
+    command_key: "job-42"
+    cmd_failure { err_code: 7027 err_msg: "Image failed checksum" }
+  }
+} } }

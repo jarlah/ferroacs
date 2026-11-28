@@ -89,6 +89,11 @@ prepare: db-up
 proto:
     cargo run -p ferroacs-usp --example gen_proto --features gen
 
+# Re-encode the hand-written USP agent fixtures with protoc, then refresh the golden snapshots
+usp-golden:
+    crates/ferroacs-usp/tests/golden/encode.sh
+    UPDATE_GOLDEN=1 cargo test -q -p ferroacs-usp --test golden
+
 # Sustained + burst load test (see docs/PERFORMANCE.md)
 loadtest devices="1000000" rate="116" burst="1160" duration="300": db-up
     cargo build --release -p ferroacs-server -p ferroacs-sim

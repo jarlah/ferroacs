@@ -1,0 +1,10 @@
+header { msg_id: "set-2" msg_type: SET_RESP }
+body { response { set_resp {
+  updated_obj_results {
+    requested_path: "Device.WiFi.SSID.1."
+    oper_status { oper_failure {
+      err_code: 7004 err_msg: "Invalid arguments"
+      updated_inst_failures { affected_path: "Device.WiFi.SSID.1." param_errs { param: "SSID" err_code: 7012 err_msg: "Invalid value" } }
+    } }
+  }
+} } }

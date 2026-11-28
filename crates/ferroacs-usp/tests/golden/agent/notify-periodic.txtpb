@@ -1,0 +1,6 @@
+header { msg_id: "periodic-1" msg_type: NOTIFY }
+body { request { notify {
+  subscription_id: "ferroacs-periodic"
+  send_resp: false
+  event { obj_path: "Device.LocalAgent.Controller.1." event_name: "Periodic!" }
+} } }

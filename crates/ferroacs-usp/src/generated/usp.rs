@@ -252,8 +252,8 @@ pub mod get_resp {
     pub struct ResolvedPathResult {
         #[prost(string, tag = "1")]
         pub resolved_path: ::prost::alloc::string::String,
-        #[prost(map = "string, string", tag = "2")]
-        pub result_params: ::std::collections::HashMap<
+        #[prost(btree_map = "string, string", tag = "2")]
+        pub result_params: ::prost::alloc::collections::BTreeMap<
             ::prost::alloc::string::String,
             ::prost::alloc::string::String,
         >,
@@ -603,8 +603,8 @@ pub mod get_instances_resp {
     pub struct CurrInstance {
         #[prost(string, tag = "1")]
         pub instantiated_obj_path: ::prost::alloc::string::String,
-        #[prost(map = "string, string", tag = "2")]
-        pub unique_keys: ::std::collections::HashMap<
+        #[prost(btree_map = "string, string", tag = "2")]
+        pub unique_keys: ::prost::alloc::collections::BTreeMap<
             ::prost::alloc::string::String,
             ::prost::alloc::string::String,
         >,
@@ -682,8 +682,8 @@ pub mod add_resp {
                 pub instantiated_path: ::prost::alloc::string::String,
                 #[prost(message, repeated, tag = "2")]
                 pub param_errs: ::prost::alloc::vec::Vec<super::super::ParameterError>,
-                #[prost(map = "string, string", tag = "3")]
-                pub unique_keys: ::std::collections::HashMap<
+                #[prost(btree_map = "string, string", tag = "3")]
+                pub unique_keys: ::prost::alloc::collections::BTreeMap<
                     ::prost::alloc::string::String,
                     ::prost::alloc::string::String,
                 >,
@@ -863,8 +863,8 @@ pub mod set_resp {
         pub affected_path: ::prost::alloc::string::String,
         #[prost(message, repeated, tag = "2")]
         pub param_errs: ::prost::alloc::vec::Vec<ParameterError>,
-        #[prost(map = "string, string", tag = "3")]
-        pub updated_params: ::std::collections::HashMap<
+        #[prost(btree_map = "string, string", tag = "3")]
+        pub updated_params: ::prost::alloc::collections::BTreeMap<
             ::prost::alloc::string::String,
             ::prost::alloc::string::String,
         >,
@@ -887,8 +887,8 @@ pub struct Operate {
     pub command_key: ::prost::alloc::string::String,
     #[prost(bool, tag = "3")]
     pub send_resp: bool,
-    #[prost(map = "string, string", tag = "4")]
-    pub input_args: ::std::collections::HashMap<
+    #[prost(btree_map = "string, string", tag = "4")]
+    pub input_args: ::prost::alloc::collections::BTreeMap<
         ::prost::alloc::string::String,
         ::prost::alloc::string::String,
     >,
@@ -911,8 +911,8 @@ pub mod operate_resp {
     pub mod operation_result {
         #[derive(Clone, PartialEq, ::prost::Message)]
         pub struct OutputArgs {
-            #[prost(map = "string, string", tag = "1")]
-            pub output_args: ::std::collections::HashMap<
+            #[prost(btree_map = "string, string", tag = "1")]
+            pub output_args: ::prost::alloc::collections::BTreeMap<
                 ::prost::alloc::string::String,
                 ::prost::alloc::string::String,
             >,
@@ -952,8 +952,8 @@ pub mod notify {
         pub obj_path: ::prost::alloc::string::String,
         #[prost(string, tag = "2")]
         pub event_name: ::prost::alloc::string::String,
-        #[prost(map = "string, string", tag = "3")]
-        pub params: ::std::collections::HashMap<
+        #[prost(btree_map = "string, string", tag = "3")]
+        pub params: ::prost::alloc::collections::BTreeMap<
             ::prost::alloc::string::String,
             ::prost::alloc::string::String,
         >,
@@ -969,8 +969,8 @@ pub mod notify {
     pub struct ObjectCreation {
         #[prost(string, tag = "1")]
         pub obj_path: ::prost::alloc::string::String,
-        #[prost(map = "string, string", tag = "2")]
-        pub unique_keys: ::std::collections::HashMap<
+        #[prost(btree_map = "string, string", tag = "2")]
+        pub unique_keys: ::prost::alloc::collections::BTreeMap<
             ::prost::alloc::string::String,
             ::prost::alloc::string::String,
         >,
@@ -995,8 +995,8 @@ pub mod notify {
     pub mod operation_complete {
         #[derive(Clone, PartialEq, ::prost::Message)]
         pub struct OutputArgs {
-            #[prost(map = "string, string", tag = "1")]
-            pub output_args: ::std::collections::HashMap<
+            #[prost(btree_map = "string, string", tag = "1")]
+            pub output_args: ::prost::alloc::collections::BTreeMap<
                 ::prost::alloc::string::String,
                 ::prost::alloc::string::String,
             >,

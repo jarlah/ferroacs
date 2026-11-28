@@ -1,0 +1,13 @@
+{
+  "Notify": {
+    "msg_id": "vc-1",
+    "subscription_id": "ferroacs-vc",
+    "send_resp": true,
+    "notification": {
+      "ValueChange": {
+        "path": "Device.WiFi.SSID.1.SSID",
+        "value": "home-net"
+      }
+    }
+  }
+}

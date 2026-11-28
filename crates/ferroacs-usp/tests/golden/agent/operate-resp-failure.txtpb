@@ -1,0 +1,4 @@
+header { msg_id: "op-3" msg_type: OPERATE_RESP }
+body { response { operate_resp {
+  operation_results { executed_command: "Device.Reboot()" cmd_failure { err_code: 7022 err_msg: "Command failure" } }
+} } }

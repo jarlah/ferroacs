@@ -1,0 +1,7 @@
+header { msg_id: "set-1" msg_type: SET_RESP }
+body { response { set_resp {
+  updated_obj_results {
+    requested_path: "Device.WiFi.SSID.1."
+    oper_status { oper_success { updated_inst_results { affected_path: "Device.WiFi.SSID.1." updated_params { key: "SSID" value: "home-net" } } } }
+  }
+} } }

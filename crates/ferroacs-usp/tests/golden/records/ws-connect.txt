@@ -1,0 +1,7 @@
+Connect {
+    from: EndpointId(
+        "os::00D09E-SIM0000000001",
+    ),
+    version: "1.5",
+    mqtt_topic: None,
+}

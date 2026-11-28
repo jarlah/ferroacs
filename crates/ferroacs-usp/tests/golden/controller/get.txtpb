@@ -1,0 +1,12 @@
+header {
+  msg_id: "ferroacs-1"
+  msg_type: GET
+}
+body {
+  request {
+    get {
+      param_paths: "Device.DeviceInfo."
+      param_paths: "Device.WiFi.SSID.*.SSID"
+    }
+  }
+}

@@ -1,0 +1,3 @@
+# Addressed to another controller: TR-369 says the receiver must ignore it.
+version: "1.5" to_id: "proto::other-controller" from_id: "os::00D09E-SIM0000000001" payload_security: PLAINTEXT
+websocket_connect { }

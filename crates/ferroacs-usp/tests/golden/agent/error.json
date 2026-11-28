@@ -1,0 +1,14 @@
+{
+  "Error": {
+    "msg_id": "set-3",
+    "code": 7004,
+    "message": "Invalid arguments",
+    "param_errs": [
+      [
+        "Device.WiFi.SSID.1.SSID",
+        7012,
+        "Value too long"
+      ]
+    ]
+  }
+}

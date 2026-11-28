@@ -1,0 +1,20 @@
+{
+  "Notify": {
+    "msg_id": "oc-2",
+    "subscription_id": "ferroacs-oc",
+    "send_resp": true,
+    "notification": {
+      "OperationComplete": {
+        "obj_path": "Device.DeviceInfo.FirmwareImage.2.",
+        "command": "Download()",
+        "command_key": "job-42",
+        "result": {
+          "Err": [
+            7027,
+            "Image failed checksum"
+          ]
+        }
+      }
+    }
+  }
+}

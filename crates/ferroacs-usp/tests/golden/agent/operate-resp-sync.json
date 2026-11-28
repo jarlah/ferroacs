@@ -1,0 +1,15 @@
+{
+  "Response": {
+    "msg_id": "op-1",
+    "resp": {
+      "Operate": {
+        "result": {
+          "Ok": {
+            "AverageResponseTime": "12",
+            "SuccessCount": "4"
+          }
+        }
+      }
+    }
+  }
+}
