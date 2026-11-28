@@ -19,5 +19,8 @@ Resume from this file plus `docs/PARITY.md`. Keep it updated after every milesto
 4. storage + server vertical slice (Inform → fast path), sim CPE, e2e.
 5. USP (proto, WS, MQTT), jobs, CR/STUN, syslog/triggers/heartbeats, reports, API, CLI, UI, load test.
 
+## Decisions log
+- ADR-0015: interop tests use BBF obuspa (USP) and SimulaTR69 (CWMP); ferroacs-sim does e2e and load testing.
+
 ## Open decisions
 - (none yet)
