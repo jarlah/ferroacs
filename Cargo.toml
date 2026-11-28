@@ -33,6 +33,7 @@ many_single_char_names = "allow"
 [workspace.dependencies]
 ferroacs-model = { path = "crates/ferroacs-model" }
 ferroacs-cwmp = { path = "crates/ferroacs-cwmp" }
+ferroacs-usp = { path = "crates/ferroacs-usp" }
 ferroacs-storage = { path = "crates/ferroacs-storage" }
 ferroacs-sim = { path = "crates/ferroacs-sim" }
 ferroacs-jobs = { path = "crates/ferroacs-jobs" }

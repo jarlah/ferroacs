@@ -1,0 +1,31 @@
+[package]
+name = "ferroacs-usp"
+description = "TR-369 (USP) records and messages for ferroacs, with an MTP abstraction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# Regenerates src/generated from proto/ (needs protoc): `just proto`.
+gen = ["dep:prost-build"]
+
+[dependencies]
+ferroacs-model.workspace = true
+prost = "0.14"
+thiserror.workspace = true
+serde.workspace = true
+
+[dependencies.prost-build]
+version = "0.14"
+optional = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[[example]]
+name = "gen_proto"
+required-features = ["gen"]
+
+[lints]
+workspace = true
