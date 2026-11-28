@@ -1,6 +1,7 @@
 [package]
 name = "ferroacs-usp"
 description = "TR-369 (USP) records and messages for ferroacs, with an MTP abstraction"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

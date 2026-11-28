@@ -1,6 +1,7 @@
 [package]
 name = "ferroacs-server"
 description = "ferroacs ACS server: CWMP, USP, API, UI, syslog, STUN"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

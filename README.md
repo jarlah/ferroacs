@@ -1,0 +1,135 @@
+# ferroacs
+
+An open-source Auto Configuration Server for **TR-069 (CWMP)** and **TR-369 (USP)** devices,
+written in Rust. It replaces [FreeACS](https://github.com/freeacs) and is rebuilt from scratch:
+FreeACS served as a behavioural reference only, and its behaviour was checked against the
+Broadband Forum specifications before anything was carried over.
+
+- **One binary plus one PostgreSQL/TimescaleDB** is the whole default deployment. There is no
+  Redis, Kafka or Hazelcast.
+- **Stateless nodes.** Session, job and lease state lives in Postgres, so you can run N nodes
+  behind a load balancer. The design targets 10M+ devices.
+- **Both protocols from day one**, on one protocol-agnostic device model and decision engine.
+- **Correctness by construction:**
+  - typestate protocol sessions;
+  - newtypes for every identifier;
+  - compile-time checked SQL;
+  - a typed provisioning DSL that cannot fail during a device session.
+
+> **Status: under active development.** The provisioning core works end to end and is tested:
+> CWMP and USP over WebSocket and MQTT, jobs with staged rollout, connection requests including
+> STUN/TR-111, syslog, triggers, heartbeats and rules. Not built yet: the REST API, the CLI, the
+> web UI, reports and the load-test results. See [docs/PROGRESS.md](docs/PROGRESS.md) and the
+> feature inventory in [docs/PARITY.md](docs/PARITY.md).
+
+## Self-hosting
+
+You need PostgreSQL 15+ with the **TimescaleDB** extension. The Community edition enables
+retention policies and continuous aggregates; ferroacs also installs and runs on the
+Apache-licensed edition. See [ADR-0002](docs/adr/0002-timescaledb-tsl.md).
+
+```bash
+# Build
+cargo build --release -p ferroacs-server
+
+# Database (once)
+createdb ferroacs
+psql ferroacs -c 'CREATE EXTENSION IF NOT EXISTS timescaledb'
+
+# Run (migrations are applied on start-up)
+FERROACS_DATABASE_URL=postgres://user:pass@db/ferroacs \
+FERROACS_SECRET_KEY=$(openssl rand -hex 32) \
+./target/release/ferroacs-server --config ferroacs.toml
+```
+
+### Minimal `ferroacs.toml`
+
+```toml
+listen = "0.0.0.0:8080"
+public_url = "https://acs.example.com"   # what devices use for downloads
+
+[cwmp]
+auth = "digest"          # none | basic | digest
+username = "acs"         # shared CPE credentials (per-device credentials also supported)
+password = "change-me"
+
+[provisioning]
+registration = "known_unit_types"   # off | known_unit_types | discovery
+
+[stun]
+enabled = true
+listen = "0.0.0.0:3478"
+
+[syslog]
+enabled = true
+listen = "0.0.0.0:514"
+
+[usp]
+endpoint_id = "proto::ferroacs"
+websocket = true                     # agents connect to wss://…/usp (subprotocol v1.usp)
+
+[usp.mqtt]                           # optional; mosquitto is the documented default broker
+host = "mqtt.example.com"
+topic = "usp/controller/ferroacs"
+
+[smtp]                               # optional, for trigger e-mails
+host = "smtp.example.com"
+from = "acs@example.com"
+```
+
+| Endpoint | Purpose |
+|----------|---------|
+| `POST /cwmp` (alias `/tr069`) | TR-069 ACS URL |
+| `GET /usp` | USP WebSocket MTP (`v1.usp`) |
+| `GET /files/{id}/{name}` | Firmware and config files for Download |
+| `GET /healthz`, `/readyz` | Liveness, readiness (DB) |
+| UDP 3478 | STUN (TR-111) |
+| UDP 514 | Syslog |
+
+For **scale-out**, run several nodes with the same `secret_key` behind an L4/L7 load balancer.
+Background work (job scheduler, connection-request queue, triggers) is coordinated through
+Postgres leases and `SKIP LOCKED`, so no coordinator is needed.
+
+## Development
+
+All tools are pinned in the Nix flake (Rust toolchain, sqlx-cli, PostgreSQL 17 + TimescaleDB,
+mosquitto, protoc, …).
+
+```bash
+nix develop        # or: direnv allow
+just db-up         # project-local Postgres on port 5433 (data in .pgdata/)
+just check         # fmt, clippy -D warnings, tests, sqlx prepare --check, cargo deny
+cargo nextest run --workspace
+just prepare       # refresh .sqlx/ after changing a query
+just proto         # regenerate USP protobuf code (committed)
+```
+
+Run a simulated CPE against a local server:
+
+```bash
+cargo run -p ferroacs-sim -- session --acs http://127.0.0.1:8080/cwmp
+cargo run --release -p ferroacs-sim -- load --devices 100000 --rate 116 --duration 300
+```
+
+## Workspace
+
+| Crate | What it is |
+|-------|------------|
+| [`ferroacs-model`](crates/ferroacs-model) | Protocol-agnostic domain types and the pure provisioning decision engine |
+| [`ferroacs-cwmp`](crates/ferroacs-cwmp) | TR-069 SOAP codec and typestate session |
+| [`ferroacs-usp`](crates/ferroacs-usp) | TR-369 records/messages (vendored BBF protobufs), typestate round, MTP trait |
+| [`ferroacs-storage`](crates/ferroacs-storage) | PostgreSQL/TimescaleDB schema and compile-time checked queries |
+| [`ferroacs-rules`](crates/ferroacs-rules) | Typed, total provisioning rule DSL |
+| [`ferroacs-jobs`](crates/ferroacs-jobs) | Job scheduler: staged rollout, stop rules, timeouts |
+| [`ferroacs-server`](crates/ferroacs-server) | The server binary (axum/tokio) |
+| [`ferroacs-sim`](crates/ferroacs-sim) | TR-069 CPE and USP agent simulator, load generator |
+
+Design decisions are recorded as ADRs in [docs/adr/](docs/adr).
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+The vendored USP protobuf schemas in `crates/ferroacs-usp/proto/` are © Broadband Forum under
+the BSD 3-Clause license (see the file headers). TimescaleDB is a separately installed runtime
+dependency under its own license.
