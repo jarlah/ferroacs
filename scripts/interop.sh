@@ -51,7 +51,9 @@ CLI profile set-param "$PROFILE" Device.WiFi.SSID.1.SSID interop-ssid > /dev/nul
 CLI device kick $DEV > /dev/null
 wait_for 60 "profile value applied after a connection request" '[ "$(param $DEV Device.WiFi.SSID.1.SSID)" = interop-ssid ]'
 grep -q "SetParameterValues" "$OUT/simulatr69.log" && ok "SimulaTR69 received SetParameterValues" || fail "SPV not seen by SimulaTR69"
+# A reboot is queued and runs in the device's next session (FreeACS Restart semantics): kick it.
 CLI device reboot $DEV > /dev/null
+CLI device kick $DEV > /dev/null
 wait_for 60 "reboot executed and confirmed by a BOOT inform" 'grep -q "1 BOOT" "$OUT/simulatr69.log" && [ -z "$(CLI device show $DEV | jq -r "..|.pending_action? // empty")" ]'
 
 echo "== USP: OB-USP-Agent over WebSocket"
