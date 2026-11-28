@@ -145,10 +145,10 @@ impl<D> Round<Awaiting, D> {
                 },
             ));
         }
-        if let Outcome::Ok(r) = &outcome {
-            if !self.state.kind.matches(r) {
-                return Err((self.data, RoundError::WrongKind(self.state.kind)));
-            }
+        if let Outcome::Ok(r) = &outcome
+            && !self.state.kind.matches(r)
+        {
+            return Err((self.data, RoundError::WrongKind(self.state.kind)));
         }
         Ok((
             Round {

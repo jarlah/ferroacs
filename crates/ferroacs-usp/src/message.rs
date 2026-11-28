@@ -335,7 +335,7 @@ fn response(r: Option<RespType>) -> Resp {
                 match c.oper_status.and_then(|o| o.oper_status) {
                     Some(OperStatus::OperSuccess(s)) => created.push(s.instantiated_path),
                     Some(OperStatus::OperFailure(f)) => {
-                        failures.push((c.requested_path, f.err_code, f.err_msg))
+                        failures.push((c.requested_path, f.err_code, f.err_msg));
                     }
                     None => {}
                 }
