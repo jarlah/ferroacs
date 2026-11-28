@@ -730,6 +730,16 @@ pub fn verify(
                 Some(None) if version.is_none() || version_ok => {
                     Verification::Done(DeviceJobStatus::CompletedOk, None)
                 }
+                // USP reports OperationComplete before activating the image (ADR-0007): until the
+                // device has rebooted, a successful transfer with the old version is pending.
+                Some(None)
+                    if !ev
+                        .events
+                        .iter()
+                        .any(|e| matches!(e, DeviceEvent::Boot | DeviceEvent::Bootstrap)) =>
+                {
+                    Verification::Pending
+                }
                 Some(None) => Verification::Done(
                     DeviceJobStatus::ConfirmedFailed,
                     Some(format!(
@@ -977,6 +987,29 @@ mod tests {
         assert!(matches!(
             verify(&fw, Some(JobStatus::Started), ev(&events, None, None)),
             Verification::Done(DeviceJobStatus::ConfirmedFailed, Some(_))
+        ));
+        // Transfer OK before the reboot (USP OperationComplete): pending, not failed.
+        let ok_transfer = [DeviceEvent::TransferComplete {
+            command_key: Some(ck.clone()),
+            fault: None,
+        }];
+        let old = SoftwareVersion::try_from("1.0").unwrap();
+        assert_eq!(
+            verify(
+                &fw,
+                Some(JobStatus::Started),
+                ev(&ok_transfer, None, Some(&old))
+            ),
+            Verification::Pending
+        );
+        let after_boot = [ok_transfer[0].clone(), DeviceEvent::Boot];
+        assert!(matches!(
+            verify(
+                &fw,
+                Some(JobStatus::Started),
+                ev(&after_boot, None, Some(&old))
+            ),
+            Verification::Done(DeviceJobStatus::ConfirmedFailed, _)
         ));
         assert!(matches!(
             verify(&fw, Some(JobStatus::Paused), ev(&[], None, None)),

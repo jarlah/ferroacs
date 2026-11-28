@@ -72,11 +72,11 @@ pub struct Data {
 fn identity(endpoint: &DeviceId, n: Option<&Notification>) -> Registrant {
     // `os::<OUI>-<Serial>` (TR-369 §3.3.2) carries OUI and serial.
     let (mut oui, mut serial) = (None, None);
-    if let Some(rest) = endpoint.as_str().strip_prefix("os::") {
-        if let Some((o, s)) = rest.split_once('-') {
-            oui = Oui::parse_lenient(o).ok();
-            serial = SerialNumber::try_from(s).ok();
-        }
+    if let Some(rest) = endpoint.as_str().strip_prefix("os::")
+        && let Some((o, s)) = rest.split_once('-')
+    {
+        oui = Oui::parse_lenient(o).ok();
+        serial = SerialNumber::try_from(s).ok();
     }
     let mut product_class = None;
     match n {
@@ -465,12 +465,12 @@ fn set_succeeded(data: &mut Data) {
         data.finish.applied_key = Some(k);
     }
     data.finish.verified |= data.pending_verified;
-    if let Some((id, JobKind::Config)) = data.job {
-        if data.job_ok_on_success {
-            data.finish
-                .job_results
-                .push((id, DeviceJobStatus::CompletedOk, None));
-        }
+    if let Some((id, JobKind::Config)) = data.job
+        && data.job_ok_on_success
+    {
+        data.finish
+            .job_results
+            .push((id, DeviceJobStatus::CompletedOk, None));
     }
 }
 
@@ -590,7 +590,7 @@ async fn advance(
                         }
                     }
                     Outcome::Error { code, message } => {
-                        r.data.finish.error = Some(format!("Get error {code}: {message}"))
+                        r.data.finish.error = Some(format!("Get error {code}: {message}"));
                     }
                     Outcome::Ok(_) => {}
                 }
@@ -631,10 +631,10 @@ async fn advance(
                     (Action::Set { .. }, Outcome::Ok(Resp::Set { failures }))
                         if failures.is_empty() =>
                     {
-                        set_succeeded(&mut r.data)
+                        set_succeeded(&mut r.data);
                     }
                     (Action::Set { .. }, Outcome::Ok(Resp::Set { failures })) => {
-                        fail(&mut r.data, format!("Set failed: {failures:?}"))
+                        fail(&mut r.data, format!("Set failed: {failures:?}"));
                     }
                     (_, Outcome::Ok(Resp::Operate { result: Ok(_) })) => {}
                     (
@@ -644,10 +644,10 @@ async fn advance(
                         }),
                     ) => fail(&mut r.data, format!("Operate failed {c}: {m}")),
                     (_, Outcome::Error { code, message }) => {
-                        fail(&mut r.data, format!("USP error {code}: {message}"))
+                        fail(&mut r.data, format!("USP error {code}: {message}"));
                     }
                     (a, Outcome::Ok(other)) => {
-                        fail(&mut r.data, format!("unexpected {other:?} for {a:?}"))
+                        fail(&mut r.data, format!("unexpected {other:?} for {a:?}"));
                     }
                 }
                 return next_action(state, r, &p).await;

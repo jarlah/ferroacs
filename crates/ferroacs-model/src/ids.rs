@@ -489,6 +489,13 @@ string_newtype!(
     }
 );
 
+impl EndpointId {
+    /// The default controller endpoint id, `proto::ferroacs`.
+    pub fn default_controller() -> Self {
+        Self("proto::ferroacs".to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,12 +551,5 @@ mod tests {
             serde_json::from_str::<Oui>("\"0A0B0C\"").unwrap().as_str(),
             "0A0B0C"
         );
-    }
-}
-
-impl EndpointId {
-    /// The default controller endpoint id, `proto::ferroacs`.
-    pub fn default_controller() -> Self {
-        Self("proto::ferroacs".to_owned())
     }
 }

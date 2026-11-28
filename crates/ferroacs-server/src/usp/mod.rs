@@ -145,8 +145,8 @@ pub async fn handle_record(
                 response_topic: Some(t),
             },
             _,
-        ) => Some(ReplyTo::Mqtt { topic: t.clone() }),
-        (
+        )
+        | (
             Via::Mqtt {
                 response_topic: None,
             },

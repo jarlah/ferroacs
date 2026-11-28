@@ -12,9 +12,7 @@ use axum::response::{IntoResponse, Response};
 use ferroacs_cwmp::message::{self, Body, CwmpFault, Envelope, EventCode, Inform};
 use ferroacs_cwmp::session::{self, Incoming, Lifted, Stored};
 use ferroacs_model::device::Protocol;
-use ferroacs_model::ids::{
-    CommandKey, DeviceId, ParameterKey, ProfileName, SoftwareVersion, UnitTypeName,
-};
+use ferroacs_model::ids::{CommandKey, DeviceId, ParameterKey, SoftwareVersion};
 use ferroacs_model::job::{DeviceEvent, DeviceFault};
 use ferroacs_model::param::DataModelRoot;
 use ferroacs_storage::devices::{self, Reported};

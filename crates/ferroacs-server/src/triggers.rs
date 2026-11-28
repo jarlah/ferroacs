@@ -140,7 +140,7 @@ pub async fn evaluate(state: &AppState, now: OffsetDateTime) -> anyhow::Result<R
                 let mut all_released = true;
                 for c in &children {
                     if let Some(f) = syslog::latest_release_since(&state.pool, c.id, from).await? {
-                        first = first.min(f)
+                        first = first.min(f);
                     } else {
                         all_released = false;
                         break;

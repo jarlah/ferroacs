@@ -33,14 +33,28 @@ Until then: local commits only.
 - `ferroacs-sim`: TR-069 CPE (TR-181 model, reboot/download/factory-reset effects), load generator.
 - E2E: bootstrap discovery → diff provisioning → 2-round-trip fast path; auth rejection; unknown device.
 
+## Status at last stop (2026-11-28)
+Implemented and tested (104 tests, `cargo nextest run --workspace`):
+- jobs scheduler (stages, stop rules, timeouts), files + /files serving, KICK jobs
+- connection requests: HTTP digest/basic, TR-111 UDP (Annex G), STUN server
+- rules DSL (`ferroacs-rules`) integrated into desired config
+- syslog receiver, syslog events/store policies, spool, triggers (email/webhook/start_job), heartbeats
+- USP: vendored 1.5 protos, record/msg codec, typestate round, WebSocket + MQTT MTPs,
+  subscriptions, discovery, Set/Operate mapping, firmware via FirmwareImage Download(),
+  outbox for cross-node WebSocket delivery; sim agent over WS and MQTT; e2e for both.
+Last fix: SD-30 (USP firmware verification race). Test settle window widened for
+`e2e_usp` (it was flaky only under full-suite load) — re-run the suite ~5x to confirm.
+
 ## Next
-1. Jobs end-to-end: job CRUD API, scheduler worker (stage limits, stop rules, unconfirmed timeout,
-   repeat), firmware/file serving, e2e for staged firmware rollout.
-2. Connection requests: HTTP (digest client), TR-111 UDP, STUN server, KICK jobs, cr_queue worker.
-3. Rules DSL crate + integration (`crate::rules::evaluate` is a stub).
-4. Syslog receiver, syslog events, heartbeats, triggers (+ actions).
-5. USP: proto vendoring, record/msg codec, WebSocket + MQTT MTPs, controller flow, sim agent.
-6. REST API + CLI; Leptos UI; reports; load test + PERFORMANCE.md; README; interop (obuspa, SimulaTR69).
+1. Confirm `e2e_usp` stability; USP golden tests (encoded request bytes).
+2. REST API `/api/v1` (+ auth: users, permissions, API tokens) and `ferroacs-cli`.
+3. Leptos UI (design system, all pages in PARITY §13), checked at phone/tablet/desktop.
+4. Reports: device/group count snapshots worker, report queries over caggs.
+5. Nodes table heartbeat + /metrics; retention worker for TSL-less installs.
+6. Load test script + docs/PERFORMANCE.md (10M-equivalent rate, 10x burst, 1M single node).
+7. cargo-deny config, README (self-hosting), interop suite (obuspa, SimulaTR69) in flake.
+8. Update PARITY.md statuses (most of §1–§8 rows are now implemented; mark ✅ with tests).
+9. Final: private GitHub repo push (see top).
 
 ## Decisions log
 - ADR-0016: version-keyed memo for unit type snapshots.

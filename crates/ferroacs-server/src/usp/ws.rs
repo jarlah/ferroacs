@@ -41,11 +41,11 @@ async fn connection(state: AppState, socket: WebSocket) {
     while let Some(Ok(msg)) = stream.next().await {
         match msg {
             Message::Binary(b) => {
-                match super::handle_record(&state, &b, super::Via::WebSocket(&tx)).await {
+                match Box::pin(super::handle_record(&state, &b, super::Via::WebSocket(&tx))).await {
                     Ok(Some(d)) => device = Some(d),
                     Ok(None) => {}
                     Err(e) => {
-                        tracing::warn!(error = %format!("{e:#}"), "USP record handling failed")
+                        tracing::warn!(error = %format!("{e:#}"), "USP record handling failed");
                     }
                 }
             }

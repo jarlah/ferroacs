@@ -689,6 +689,16 @@ pub async fn register(state: &AppState, r: &Registrant) -> anyhow::Result<bool> 
         },
     )
     .await?;
+    // A unit type without parameter definitions is learnt from its first device (P-07).
+    if unit_types::get(&state.pool, ut).await?.schema.is_empty() {
+        devices::set_mode(
+            &state.pool,
+            &r.device_id,
+            ferroacs_model::device::ProvisioningMode::Regular,
+            true,
+        )
+        .await?;
+    }
     tracing::info!(device = %r.device_id, unit_type = %name, protocol = r.protocol.as_str(), "device registered");
     Ok(true)
 }

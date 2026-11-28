@@ -64,10 +64,12 @@ pub async fn start(state: AppState, cfg: MqttConfig) {
                     .and_then(|pr| pr.response_topic.clone());
                 let st = state.clone();
                 tokio::spawn(async move {
-                    if let Err(e) =
-                        super::handle_record(&st, &p.payload, super::Via::Mqtt { response_topic })
-                            .await
-                    {
+                    let fut = Box::pin(super::handle_record(
+                        &st,
+                        &p.payload,
+                        super::Via::Mqtt { response_topic },
+                    ));
+                    if let Err(e) = fut.await {
                         tracing::warn!(error = %format!("{e:#}"), "USP/MQTT record handling failed");
                     }
                 });

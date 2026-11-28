@@ -124,7 +124,7 @@ pub async fn step(
     if matches!(s.data.phase, Phase::Rejected) {
         return finish(state, s, None).await;
     }
-    let Some(mut p) = prepared(state, &mut s.data).await? else {
+    let Some(p) = prepared(state, &mut s.data).await? else {
         return finish(state, s, None).await;
     };
     let phase = std::mem::replace(&mut s.data.phase, Phase::Start);
