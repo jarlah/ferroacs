@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO groups (unit_type_id, name, description, parent_id, profile_id, filter, effective_filter, jsonpath)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id AS \"id: GroupId\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: GroupId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "groups",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Jsonb",
+        "Jsonb",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ecc1b08fda70750c766e0439580165d768984acaad6210c8f5326f9cafb6d66f"
+}

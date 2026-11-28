@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT params AS \"params: Json<ParameterTree>\" FROM devices WHERE device_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "params: Json<ParameterTree>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "params"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "08f6bd4857346180c26f857e8594ddef90529599481aa5e3facf3e672b134287"
+}

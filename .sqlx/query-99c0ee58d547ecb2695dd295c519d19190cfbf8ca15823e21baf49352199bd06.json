@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM devices\n           WHERE ($1::bigint IS NULL OR unit_type_id = $1) AND params @@ $2::text::jsonpath",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "99c0ee58d547ecb2695dd295c519d19190cfbf8ca15823e21baf49352199bd06"
+}

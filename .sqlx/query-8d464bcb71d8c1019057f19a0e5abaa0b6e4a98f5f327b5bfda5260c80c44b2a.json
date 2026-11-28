@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT effective_filter AS \"f: Json<GroupFilter>\" FROM groups WHERE id = $1 AND unit_type_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "f: Json<GroupFilter>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "groups",
+            "name": "effective_filter"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8d464bcb71d8c1019057f19a0e5abaa0b6e4a98f5f327b5bfda5260c80c44b2a"
+}

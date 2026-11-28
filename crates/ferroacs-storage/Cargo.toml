@@ -1,0 +1,25 @@
+[package]
+name = "ferroacs-storage"
+description = "PostgreSQL/TimescaleDB storage for ferroacs (sqlx, compile-time checked queries)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ferroacs-model = { workspace = true, features = ["sqlx"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "json", "time", "uuid"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+uuid = { version = "1", features = ["v4", "serde"] }
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true
