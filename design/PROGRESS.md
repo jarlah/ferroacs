@@ -1,6 +1,6 @@
 # ferroacs progress log
 
-Resume from this file plus `docs/PARITY.md`. Keep it updated after every milestone.
+Resume from this file plus `design/PARITY.md`. Keep it updated after every milestone.
 
 ## Ground rules (from the task brief and the user)
 - FreeACS (`~/projects/freeacs`) is a **behavioural reference only**. Verify behaviour against
@@ -18,7 +18,7 @@ milestone with `git push`; re-check visibility with `gh repo view --json visibil
 ## Done
 - Step 0: reference repos cloned, skeleton (flake, toolchain, .envrc) recreated, `nix develop` verified
   (rustc 1.100, cargo-leptos 0.3.11, sqlx 0.9.1, PG 17.12 + TimescaleDB).
-- Step 1: `docs/PARITY.md` (inventory + standards deviations), ADRs 0001–0014.
+- Step 1: `design/PARITY.md` (inventory + standards deviations), ADRs 0001–0014.
 
 - Workspace, lints (pedantic, unwrap/expect/panic denied), justfile (db-up/db-reset/dev/check/loadtest).
 - `ferroacs-model`: newtypes, parameter tree, flags/schema, service windows + PII, group filters
@@ -47,12 +47,12 @@ Last fix: SD-30 (USP firmware verification race). Re-ran the full workspace suit
 with zero flakes.
 
 ## Next
-All definition-of-done items in `docs/PARITY.md` are ✅ (0 🟡, 0 ⬜ remaining).
+All definition-of-done items in `design/PARITY.md` are ✅ (0 🟡, 0 ⬜ remaining).
 
 Done (2026-11-28):
 - cargo-deny (`just check` green), USP golden tests (protoc-encoded fixtures; fixed Delete/Error/Set
   decoding and map ordering), Prometheus /metrics, count snapshots + TSL-less retention, load test +
-  `docs/PERFORMANCE.md` (fixed the session-table hot path, migration 0006), UI editors/titles/sidebar,
+  `design/PERFORMANCE.md` (fixed the session-table hot path, migration 0006), UI editors/titles/sidebar,
   `e2e_admin`, Docker compose + `just run`.
 - Interop suite (`just interop`): SimulaTR69 (CWMP: discovery with digest auth, read, SPV after
   connection request, reboot confirmed by BOOT, firmware download job with `TransferComplete` and
@@ -63,7 +63,7 @@ Done (2026-11-28):
 - MQTT over TLS + mTLS (`[usp.mqtt.tls]` via `rustls` 0.23 + `tokio-rustls` loopback bridge, keeping
   `cargo deny check` green without `rumqttc`'s older `rustls-webpki`/`rustls-pemfile`; tested in
   `e2e_usp::usp_over_mqtt_tls` against a real mTLS `mosquitto` broker).
-- Remaining parity features & tests (all rows in `docs/PARITY.md` now ✅):
+- Remaining parity features & tests (all rows in `design/PARITY.md` now ✅):
   - Conversation log (P-21): CWMP + USP raw exchanges written to `session_log` while `debug_until`
     is active; `POST /devices/{id}/action` (`debug`), `GET /devices/{id}/session-log`, CLI `device debug`
     and `device session-log`.

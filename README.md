@@ -1,92 +1,151 @@
+<div align="center">
+
 # ferroacs
 
-An open-source Auto Configuration Server for **TR-069 (CWMP)** and **TR-369 (USP)** devices,
-written in Rust. It replaces [FreeACS](https://github.com/freeacs) and is rebuilt from scratch:
-FreeACS served as a behavioural reference only, and its behaviour was checked against the
-Broadband Forum specifications before anything was carried over.
+**Modern, open-source Auto Configuration Server for TR-069 (CWMP) and TR-369 (USP), written in Rust.**
 
-- **One binary plus one PostgreSQL/TimescaleDB** is the whole default deployment. There is no
-  Redis, Kafka or Hazelcast.
-- **Stateless nodes.** Session, job and lease state lives in Postgres, so you can run N nodes
-  behind a load balancer. The design targets 10M+ devices.
-- **Both protocols from day one**, on one protocol-agnostic device model and decision engine.
+[![CI](https://github.com/jarlah/ferroacs/actions/workflows/ci.yml/badge.svg)](https://github.com/jarlah/ferroacs/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/jarlah/ferroacs?include_prereleases&label=release)](https://github.com/jarlah/ferroacs/releases/latest)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
+[![Protocols](https://img.shields.io/badge/protocols-TR--069%20%7C%20TR--111%20%7C%20TR--181%20%7C%20TR--369-10b981.svg)](#protocol--feature-coverage)
+
+[Showcase & Demo](https://jarlah.github.io/ferroacs/) · [Download Latest Release](https://github.com/jarlah/ferroacs/releases/latest) · [Quick Start](#quick-start) · [Benchmarks](design/PERFORMANCE.md) · [Architecture (ADRs)](design/adr/)
+
+</div>
+
+---
+
+**ferroacs** replaces the archived [FreeACS](https://github.com/freeacs) Java stack with a single,
+stateless Rust binary backed only by **PostgreSQL + TimescaleDB**. No Redis, no Kafka, no
+Hazelcast — designed from day one for **10M+ devices** and verified against both **SimulaTR69**
+and the **Broadband Forum OB-USP-Agent**.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-desktop-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/dashboard-desktop-light.png">
+  <img alt="ferroacs dashboard" src="docs/screenshots/dashboard-desktop-light.png">
+</picture>
+
+> See the interactive showcase and demo videos in [`docs/`](https://jarlah.github.io/ferroacs/) (or browse responsive light/dark captures in [`docs/screenshots/`](docs/screenshots/README.md)).
+
+## Why ferroacs?
+
+- **One binary + PostgreSQL/TimescaleDB:** Ship one executable (with embedded Leptos SSR + WASM web
+  UI) and one database. Scale horizontally by adding stateless nodes behind any load balancer — all
+  sessions, leases, jobs, and USP E2E session states live in Postgres.
+- **TR-069 & TR-369 on one unified model:** Provision CWMP CPEs and USP agents (WebSocket + MQTT 5
+  with TLS/mTLS) using the same unit types, profiles, groups, rules, jobs, and on-demand commands.
+- **Proven performance:** Benchmarked on **1,000,000 devices on a single node** — 116 sessions/s
+  sustained (**3.1 ms p50**), 1,160 sessions/s 10× burst (**2.7 ms p50 / 3.2 ms p99**), **3,322
+  sessions/s ceiling**, `< 30 MB` server RSS at daily rate, zero failures
+  ([full report](design/PERFORMANCE.md)).
 - **Correctness by construction:**
-  - typestate protocol sessions;
-  - newtypes for every identifier;
-  - compile-time checked SQL;
-  - a typed provisioning DSL that cannot fail during a device session.
+  - Typestate CWMP sessions and USP rounds (invalid protocol sequences fail to compile)
+  - Validated newtypes for every ID and data-model path
+  - Compile-time checked SQL via `sqlx`
+  - Typed, total provisioning rule DSL (`ferroacs-rules`) validated on save so rules can never fail
+    mid-session
+  - `#![forbid(unsafe_code)]`, pedantic Clippy, and `unwrap`/`expect`/`panic` denied across all
+    library and binary crates
 
-> **Status: feature-complete parity milestone reached.** The provisioning core works end to end and
-> is tested: TR-069 (CWMP) and TR-369 (USP) over WebSocket and MQTT (including TLS/mTLS and E2E
-> `SessionContext`), on-demand protocol commands (`AddObject`/`DeleteObject`, `Operate`,
-> `GetInstances`, `GetSupportedProtocol`, `GetParameterAttributes`/`SetParameterAttributes`,
-> `Upload`, `ScheduleInform`, `ChangeDUState`, `Subscribe`/`Unsubscribe`), jobs with staged rollout,
-> connection requests including STUN/TR-111, syslog, triggers, heartbeats, rules, reports, REST API
-> (`/api/v1`), CLI, Leptos web UI (SSR + hydration), load-test results
-> ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)), and live interoperability tests against SimulaTR69
-> and OB-USP-Agent. See [docs/PROGRESS.md](docs/PROGRESS.md) and the feature inventory in
-> [docs/PARITY.md](docs/PARITY.md).
+## Protocol & Feature Coverage
 
-![ferroacs dashboard](docs/screenshots/dashboard-desktop-light.png)
+| Area | TR-069 (CWMP) | TR-369 (USP) |
+|------|---------------|--------------|
+| **Transports & Auth** | HTTP/HTTPS, Basic & RFC 7616 Digest auth (shared + per-device), cookie + IP fallback | WebSocket (`v1.usp`, cross-node Postgres outbox) & MQTT 5 (TLS + mTLS) |
+| **Session & Record Layer** | Typestate SOAP 1.1 (CWMP 1.0–1.4), `ParameterKey` 2-RTT fast path | Vendored BBF USP 1.5 protobufs, `NoSessionContext` + E2E `SessionContext` with SAR segmentation/reassembly |
+| **Core Provisioning** | `Inform`, `GetParameterValues`, `GetParameterNames`, `SetParameterValues` (incl. `Status=1` reboot), `Download`, `Reboot`, `FactoryReset`, `GetRPCMethods` | `Notify`/`NotifyResp` (`Boot!`, `Periodic!`, `ValueChange` live merge, `OperationComplete`, `OnBoardRequest`), `Get`, `GetSupportedDM`, `Set`, `Operate` (`FirmwareImage.{i}.Download()`, `Reboot()`, `FactoryReset()`) |
+| **On-Demand Commands** | `AddObject` (+ initial SPV), `DeleteObject`, `GetParameterAttributes`, `SetParameterAttributes`, `Upload` (+ `/uploads/{id}/{token}` sink), `ScheduleInform`, `ChangeDUState` + `DUStateChangeComplete` | `Add`, `Delete`, `GetInstances`, `GetSupportedProtocol`, arbitrary sync & async `Operate`, `Subscribe` / `Unsubscribe` |
+| **Connection Requests** | HTTP Basic/Digest CR, TR-111 Annex G UDP CR, built-in STUN server | Direct controller-initiated rounds over WS / MQTT |
+| **Fleet Operations** | Unit types, profiles, overrides, hierarchical JSONPath groups, typed rules DSL, staged canary & repeatable jobs, stop rules, concurrent download limits, syslog + triggers + heartbeats, conversation logs, CPE quirks | Same unified engine, API, CLI, and Web UI |
 
-More in [docs/screenshots](docs/screenshots/README.md): responsive layouts for phone, tablet and desktop, in light and dark themes.
+Full parity checklist and standards-driven deviations: [`design/PARITY.md`](design/PARITY.md).
 
-## Quick start with Docker
+## Quick Start
+
+### Option 1: Docker Compose (fastest way to try it)
 
 ```bash
+git clone https://github.com/jarlah/ferroacs.git
+cd ferroacs
 docker compose up -d        # ferroacs + TimescaleDB + mosquitto
 ```
 
-Open http://localhost:8080 and sign in as `admin` / `admin-password`. Point CPEs at
-`http://<host>:8080/cwmp` with digest credentials `acs` / `acs`; USP agents use
-`ws://<host>:8080/usp` or MQTT on port 1883. Unknown devices are registered automatically
-(discovery mode). Settings live in [`config/docker.toml`](config/docker.toml); change
-`FERROACS_SECRET_KEY` and `FERROACS_ADMIN_PASSWORD` in `docker-compose.yml` before exposing it.
-
-Try it with simulated devices:
+1. Open **http://localhost:8080** and sign in with `admin` / `admin-password`.
+2. Point TR-069 CPEs at `http://<host>:8080/cwmp` (digest `acs` / `acs`), or USP agents at
+   `ws://<host>:8080/usp` or MQTT port `1883`.
+3. Seed simulated devices right away:
 
 ```bash
-docker compose exec ferroacs ferroacs-sim load --acs http://127.0.0.1:8080/cwmp \
-  --username acs --password acs --devices 50 --rate 25 --duration 3
+docker compose exec ferroacs ferroacs-sim load \
+  --acs http://127.0.0.1:8080/cwmp \
+  --username acs --password acs \
+  --devices 50 --rate 25 --duration 3
 ```
 
-Port 8080 taken? `FERROACS_HTTP_PORT=8090 docker compose up -d` (also `FERROACS_MQTT_PORT`,
-`FERROACS_STUN_PORT`, `FERROACS_SYSLOG_PORT`). `docker compose down` stops it; add `-v` to also
-delete the database.
+> Change `FERROACS_SECRET_KEY` and `FERROACS_ADMIN_PASSWORD` in [`docker-compose.yml`](docker-compose.yml)
+> and review [`SECURITY.md`](SECURITY.md) before exposing to production networks.
+> Override ports with `FERROACS_HTTP_PORT`, `FERROACS_MQTT_PORT`, `FERROACS_STUN_PORT`,
+> `FERROACS_SYSLOG_PORT`.
 
-## Self-hosting
+### Option 2: Download Latest Release Binary
 
-You need PostgreSQL 15+ with the **TimescaleDB** extension. The Community edition enables
-retention policies and continuous aggregates; ferroacs also installs and runs on the
-Apache-licensed edition. See [ADR-0002](docs/adr/0002-timescaledb-tsl.md).
+Grab the latest prebuilt Linux archive (`ferroacs-server`, `ferroacs` CLI, `ferroacs-sim`, compiled
+UI assets, and sample config) from [GitHub Releases](https://github.com/jarlah/ferroacs/releases/latest):
 
 ```bash
-# Build
-cargo build --release -p ferroacs-server
+# Verify checksum and unpack
+tar -xzf ferroacs-v*-x86_64-unknown-linux-gnu.tar.gz
+cd ferroacs-v*-x86_64-unknown-linux-gnu
 
-# Database (once)
+# Create database once (PostgreSQL 15+ with TimescaleDB)
 createdb ferroacs
 psql ferroacs -c 'CREATE EXTENSION IF NOT EXISTS timescaledb'
 
-# Run (migrations are applied on start-up)
-FERROACS_DATABASE_URL=postgres://user:pass@db/ferroacs \
+# Start the server (migrations run automatically on startup)
+FERROACS_DATABASE_URL=postgres://user:pass@localhost/ferroacs \
 FERROACS_SECRET_KEY=$(openssl rand -hex 32) \
-./target/release/ferroacs-server --config ferroacs.toml
+FERROACS_ADMIN_PASSWORD=change-me \
+./ferroacs-server --config config/ferroacs.toml
 ```
 
-### Minimal `ferroacs.toml`
+### Option 3: Build from Source
+
+```bash
+cargo leptos build --release
+cargo build --release -p ferroacs-cli -p ferroacs-sim
+```
+
+### CLI Examples
+
+```bash
+export FERROACS_URL=http://localhost:8080
+export FERROACS_USER=admin
+export FERROACS_PASSWORD=admin-password
+
+ferroacs status
+ferroacs device list
+ferroacs device operate os::00D09E-DEV1 "Device.SelfTestDiagnostics()" --kick
+ferroacs device add-object 00D09E-SimGW-0001 Device.NAT.PortMapping. --param ExternalPort=8080 --kick
+ferroacs device upload 00D09E-SimGW-0001 --kick
+ferroacs device commands 00D09E-SimGW-0001
+```
+
+## Configuration & Endpoints
+
+Minimal `ferroacs.toml`:
 
 ```toml
 listen = "0.0.0.0:8080"
-public_url = "https://acs.example.com"   # what devices use for downloads
+public_url = "https://acs.example.com"   # reachable by devices for /files and /uploads
 
 [cwmp]
-auth = "digest"          # none | basic | digest
-username = "acs"         # shared CPE credentials (per-device credentials also supported)
+auth = "digest"                          # none | basic | digest
+username = "acs"
 password = "change-me"
 
 [provisioning]
-registration = "known_unit_types"   # off | known_unit_types | discovery
+registration = "known_unit_types"        # off | known_unit_types | discovery
 
 [stun]
 enabled = true
@@ -98,85 +157,66 @@ listen = "0.0.0.0:514"
 
 [usp]
 endpoint_id = "proto::ferroacs"
-websocket = true                     # agents connect to wss://…/usp (subprotocol v1.usp)
+websocket = true                         # wss://…/usp (subprotocol v1.usp)
 
-[usp.mqtt]                           # optional; mosquitto is the documented default broker
+[usp.mqtt]                               # optional (supports [usp.mqtt.tls] for TLS/mTLS)
 host = "mqtt.example.com"
 topic = "usp/controller/ferroacs"
 
-[smtp]                               # optional, for trigger e-mails
+[smtp]                                   # optional, for trigger e-mails
 host = "smtp.example.com"
 from = "acs@example.com"
 ```
 
 | Endpoint | Purpose |
 |----------|---------|
-| `POST /cwmp` (alias `/tr069`) | TR-069 ACS URL |
-| `GET /usp` | USP WebSocket MTP (`v1.usp`) |
-| `GET /files/{id}/{name}` | Firmware and config files for Download |
+| `POST /cwmp` (alias `/tr069`) | TR-069 ACS endpoint |
+| `GET /usp` | TR-369 USP WebSocket MTP (`v1.usp`) |
+| `GET /files/{id}/{name}` | Firmware & vendor config downloads |
 | `PUT`/`POST /uploads/{id}/{token}` | Upload sink for CWMP `Upload` RPCs |
-| `/api/v1/…` | REST API (token, Basic, or UI session); first admin from `FERROACS_ADMIN_PASSWORD` |
-| `GET /healthz`, `/readyz` | Liveness, readiness (DB) |
-| UDP 3478 | STUN (TR-111) |
-| UDP 514 | Syslog |
+| `/api/v1/…` | REST API (Bearer token, Basic auth, or UI cookie) |
+| `GET /healthz`, `/readyz` | Liveness & database readiness probes |
+| `GET /metrics` | Prometheus metrics (optional `metrics_token` bearer auth) |
+| `UDP 3478` | STUN server (TR-111) |
+| `UDP 514` | Syslog receiver |
 
-For **scale-out**, run several nodes with the same `secret_key` behind an L4/L7 load balancer.
-Background work (job scheduler, connection-request queue, triggers) is coordinated through
-Postgres leases and `SKIP LOCKED`, so no coordinator is needed.
-
-## Monitoring
-
-- `GET /healthz` (process up) and `GET /readyz` (database reachable) for load balancers.
-- `GET /metrics`: Prometheus text format. HTTP requests and latency per route, provisioning
-  sessions by protocol and outcome with a duration histogram, RPC counts, connection request
-  results, and cluster-wide gauges read from the database (devices, active in 24 h, open CWMP
-  sessions, connection request queue, running jobs, pool usage). Set `metrics_token = "..."` in
-  the config to require `Authorization: Bearer <token>`.
-- A maintenance worker (one node at a time) snapshots device and group counts hourly for the
-  reports and, on TimescaleDB without the TSL edition, enforces the same retention periods the
-  TSL policies would (`drop_chunks`).
+For **scale-out**, run N nodes with the same `secret_key` behind an L4/L7 load balancer. Background
+workers (jobs, connection-request queue, triggers, maintenance) coordinate through PostgreSQL leases
+and `SKIP LOCKED`. TimescaleDB Community edition enables retention policies and continuous
+aggregates; ferroacs also runs cleanly on Apache-licensed TimescaleDB
+([ADR-0002](design/adr/0002-timescaledb-tsl.md)).
 
 ## Development
 
-All tools are pinned in the Nix flake (Rust toolchain, sqlx-cli, PostgreSQL 17 + TimescaleDB,
-mosquitto, protoc, …).
+All tools are pinned in [`flake.nix`](flake.nix) (Rust, `cargo-leptos`, `sqlx-cli`, `cargo-nextest`,
+`cargo-deny`, PostgreSQL 17 + TimescaleDB, `mosquitto`, `protoc`, `SimulaTR69`, `obuspa`):
 
 ```bash
 nix develop        # or: direnv allow
 just run           # build + run server and UI on http://127.0.0.1:8081 (admin / admin-dev)
-just seed 50       # in another terminal: 50 simulated TR-069 devices against it
-just dev           # like `run`, but rebuilds on every change
-just dev-reset     # wipe the dev database (`ferroacs_dev`, separate from the test database)
-just interop       # SimulaTR69 (CWMP) + BBF OB-USP-Agent (USP) against a real server
-just db-up         # project-local Postgres on port 5433 (data in .pgdata/)
-just check         # fmt, clippy -D warnings, tests, sqlx prepare --check, cargo deny
-cargo nextest run --workspace
-just prepare       # refresh .sqlx/ after changing a query
-just proto         # regenerate USP protobuf code (committed)
+just seed 50       # seed 50 simulated TR-069 devices
+just check         # fmt, native + wasm32 clippy -D warnings, nextest, sqlx check, cargo deny
+just interop       # live interop suite: SimulaTR69 (CWMP) + BBF OB-USP-Agent (USP WS & MQTT 5)
+just loadtest      # 1M-device sustained + 10× burst benchmark
 ```
 
-Run a simulated CPE against a local server:
+## Workspace & Documentation
 
-```bash
-cargo run -p ferroacs-sim -- session --acs http://127.0.0.1:8080/cwmp
-cargo run --release -p ferroacs-sim -- load --devices 100000 --rate 116 --duration 300
-```
-
-## Workspace
-
-| Crate | What it is |
-|-------|------------|
-| [`ferroacs-model`](crates/ferroacs-model) | Protocol-agnostic domain types and the pure provisioning decision engine |
+| Crate | Responsibility |
+|-------|----------------|
+| [`ferroacs-model`](crates/ferroacs-model) | Protocol-agnostic domain types, schemas, filters, jobs, and pure provisioning decision engine |
 | [`ferroacs-cwmp`](crates/ferroacs-cwmp) | TR-069 SOAP codec and typestate session |
-| [`ferroacs-usp`](crates/ferroacs-usp) | TR-369 records/messages (vendored BBF protobufs), typestate round, MTP trait |
-| [`ferroacs-storage`](crates/ferroacs-storage) | PostgreSQL/TimescaleDB schema and compile-time checked queries |
+| [`ferroacs-usp`](crates/ferroacs-usp) | TR-369 records/messages (vendored BBF 1.5 protobufs), `SessionContext`, typestate round, MTP trait |
+| [`ferroacs-storage`](crates/ferroacs-storage) | PostgreSQL/TimescaleDB migrations and compile-time checked queries |
 | [`ferroacs-rules`](crates/ferroacs-rules) | Typed, total provisioning rule DSL |
-| [`ferroacs-jobs`](crates/ferroacs-jobs) | Job scheduler: staged rollout, stop rules, timeouts |
-| [`ferroacs-server`](crates/ferroacs-server) | The server binary (axum/tokio) |
-| [`ferroacs-cli`](crates/ferroacs-cli) | `ferroacs` command-line client over the REST API (replaces the FreeACS shell) |
-| [`ferroacs-sim`](crates/ferroacs-sim) | TR-069 CPE and USP agent simulator, load generator |
+| [`ferroacs-jobs`](crates/ferroacs-jobs) | Staged rollout scheduler, stop rules, timeouts |
+| [`ferroacs-ui`](crates/ferroacs-ui) | Responsive Leptos web UI (SSR + WASM hydration) |
+| [`ferroacs-server`](crates/ferroacs-server) | Server binary (`axum`/`tokio`) |
+| [`ferroacs-cli`](crates/ferroacs-cli) | `ferroacs` CLI over `/api/v1` |
+| [`ferroacs-sim`](crates/ferroacs-sim) | TR-069 CPE & TR-369 USP agent simulator and load generator |
 
-Design decisions are recorded as ADRs in [docs/adr/](docs/adr).
+- **Engineering & Architecture Docs:** [`design/adr/`](design/adr/) · [`design/PARITY.md`](design/PARITY.md) · [`design/PERFORMANCE.md`](design/PERFORMANCE.md) · [`design/PROGRESS.md`](design/PROGRESS.md)
+- **Community & Governance:** [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) · [`CHANGELOG.md`](CHANGELOG.md)
 
 ## Acknowledgments & Attribution
 
@@ -201,8 +241,8 @@ open standards, independent test clients, and modern AI-assisted development too
   [`logparser`](https://github.com/freeacs/logparser), and
   [`readme`](https://github.com/freeacs/readme)). No code was copied from FreeACS; every behaviour
   was re-verified against the Broadband Forum specifications (see deviations in
-  [docs/PARITY.md §16](docs/PARITY.md#16-standards-driven-deviations-from-freeacs)).
-- **Independent interoperability test clients (`just interop`, [ADR-0015](docs/adr/0015-third-party-test-clients.md)):**
+  [`design/PARITY.md §16`](design/PARITY.md#16-standards-driven-deviations-from-freeacs)).
+- **Independent interoperability test clients (`just interop`, [ADR-0015](design/adr/0015-third-party-test-clients.md)):**
   - [**SimulaTR69**](https://github.com/localhots/SimulaTR69) (MIT) — independent Go TR-069 CPE
     simulator used to validate CWMP digest authentication, discovery, provisioning, connection
     requests, reboots, and firmware downloads.

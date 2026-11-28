@@ -1,0 +1,61 @@
+name: Bug report
+description: Report a bug, protocol interoperability issue, or regression in ferroacs
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! For security vulnerabilities, please use **Private Vulnerability Reporting** instead of a public issue (see `SECURITY.md`).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component / Protocol
+      options:
+        - TR-069 (CWMP)
+        - TR-369 (USP over WebSocket)
+        - TR-369 (USP over MQTT)
+        - Provisioning / Jobs / Rules
+        - Connection Requests / STUN / TR-111
+        - Syslog / Triggers / Heartbeats
+        - REST API / CLI
+        - Web UI (Leptos)
+        - Storage / Migrations / Performance
+        - Packaging / Docker / Nix
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ferroacs version or commit SHA
+      placeholder: e.g. v0.1.0 or git rev-parse --short HEAD
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: CPE / USP Agent (if applicable)
+      placeholder: e.g. SimulaTR69 0.3.4, OB-USP-Agent, vendor model + firmware version
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Configure ...
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / SOAP or USP trace (redact secrets!)
+      description: Relevant server logs or `ferroacs device session-log <id>` output with credentials redacted.
+      render: text

@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0) when triggered manually"
+        required: true
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  CARGO_TERM_COLOR: always
+  SQLX_OFFLINE: "true"
+
+jobs:
+  build-linux:
+    name: Build Linux x86_64 release bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-leptos and wasm-bindgen-cli
+        run: |
+          curl -fsSL https://github.com/leptos-rs/cargo-leptos/releases/download/v0.3.11/cargo-leptos-x86_64-unknown-linux-gnu.tar.gz \
+            | tar -xz --strip-components=1 -C "$HOME/.cargo/bin"
+          cargo install --locked wasm-bindgen-cli --version 0.2.130
+
+      - name: Build server + UI + CLI + simulator
+        run: |
+          cargo leptos build --release
+          cargo build --release -p ferroacs-cli -p ferroacs-sim
+
+      - name: Package release archive
+        run: |
+          STAGE="ferroacs-${{ steps.meta.outputs.tag }}-x86_64-unknown-linux-gnu"
+          mkdir -p "dist/$STAGE/config"
+          cp target/release/ferroacs-server target/release/ferroacs target/release/ferroacs-sim "dist/$STAGE/"
+          cp -r target/site "dist/$STAGE/site"
+          cp config/docker.toml "dist/$STAGE/config/ferroacs.toml"
+          cp README.md LICENSE-MIT LICENSE-APACHE "dist/$STAGE/"
+          tar -C dist -czf "dist/$STAGE.tar.gz" "$STAGE"
+          (cd dist && sha256sum "$STAGE.tar.gz" > SHA256SUMS.txt)
+
+      - name: Upload GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+
+  docker-publish:
+    name: Build & push GHCR container image
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Load test for docs/PERFORMANCE.md. Run from the dev shell after a release build:
+# Load test for design/PERFORMANCE.md. Run from the dev shell after a release build:
 #   just loadtest            (defaults: 1M devices, 116/s sustained, 1160/s burst, 300 s)
 # Server, PostgreSQL and the simulator share this machine, so the numbers are a lower bound.
 set -euo pipefail

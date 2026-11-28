@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ferroacs — Modern Open-Source TR-069 (CWMP) &amp; TR-369 (USP) ACS in Rust</title>
+  <meta name="description" content="Single-binary, stateless Auto Configuration Server for TR-069 (CWMP) and TR-369 (USP) devices written in Rust, backed only by PostgreSQL + TimescaleDB.">
+  <meta property="og:title" content="ferroacs — TR-069 &amp; TR-369 Auto Configuration Server in Rust">
+  <meta property="og:description" content="One stateless Rust binary + PostgreSQL/TimescaleDB. 3,322 sessions/s, 2.7 ms p50 burst latency, full CWMP &amp; USP support.">
+  <meta property="og:image" content="screenshots/dashboard-desktop-light.png">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark">F</span>
+        <span>ferroacs</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#demos">Live Demos</a>
+        <a href="#features">Architecture</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#protocols">TR-069 &amp; TR-369</a>
+        <a href="#performance">Benchmarks</a>
+        <a href="#quickstart">Quick Start</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="btn btn-icon" type="button" aria-label="Toggle color theme">☾</button>
+        <a class="btn" href="https://github.com/jarlah/ferroacs" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-primary" href="https://github.com/jarlah/ferroacs/releases/latest" target="_blank" rel="noopener">Download Latest Release</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- HERO -->
+    <section class="hero">
+      <div class="wrap">
+        <div class="hero-copy">
+          <div class="pill">Open-Source · Rust · TR-069 (CWMP) + TR-369 (USP)</div>
+          <h1>One Rust binary for 10M+ TR&#8209;069 &amp; TR&#8209;369 devices.</h1>
+          <p class="lead">
+            <strong>ferroacs</strong> is a ground-up, stateless Auto Configuration Server backed only by
+            <strong>PostgreSQL + TimescaleDB</strong>. No Redis, no Kafka, no Hazelcast — with an embedded
+            Leptos web UI, CLI, staged canary rollouts, and verified interoperability against SimulaTR69
+            and Broadband Forum OB-USP-Agent.
+          </p>
+          <div class="hero-ctas">
+            <a class="btn btn-primary btn-lg" href="https://github.com/jarlah/ferroacs/releases/latest" target="_blank" rel="noopener">
+              Download Latest Release
+            </a>
+            <a class="btn btn-lg" href="#quickstart">Try with Docker in 60s</a>
+            <a class="btn btn-lg" href="#demos">Watch Live Demos</a>
+          </div>
+          <div class="hero-sub">
+            Dual-licensed MIT / Apache-2.0 · Linux x86_64 binaries, Docker image &amp; Nix flake
+          </div>
+        </div>
+
+        <div class="metrics" aria-label="Verified single-node benchmark highlights">
+          <div class="metric">
+            <strong>3,322/s</strong>
+            <span>Single-node ceiling (0 failures)</span>
+          </div>
+          <div class="metric">
+            <strong>2.7 ms p50</strong>
+            <span>At 1,160 sessions/s (10× burst)</span>
+          </div>
+          <div class="metric">
+            <strong>&lt; 30 MB</strong>
+            <span>Server RSS at 1M-device daily rate</span>
+          </div>
+          <div class="metric">
+            <strong>1 Binary + PG</strong>
+            <span>Stateless N-node horizontal scale</span>
+          </div>
+        </div>
+
+        <div class="browser-frame">
+          <div class="browser-bar">
+            <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+            <span class="browser-url">https://acs.example.com/ — ferroacs fleet dashboard</span>
+          </div>
+          <img id="hero-screenshot" src="screenshots/dashboard-desktop-light.png" alt="ferroacs fleet dashboard showing devices, provisioning session outcomes, software version distribution, and syslog severity charts">
+        </div>
+      </div>
+    </section>
+
+    <!-- LIVE DEMOS (VIDEOS) -->
+    <section id="demos">
+      <div class="wrap">
+        <div class="sec-head">
+          <h2>See ferroacs in action</h2>
+          <p>Recorded directly against a live ferroacs server managing hundreds of simulated devices — zero mockups.</p>
+        </div>
+        <div class="video-grid">
+          <article class="video-card">
+            <video controls playsinline preload="metadata" poster="screenshots/dashboard-desktop-light.png">
+              <source src="videos/ui-tour.webm" type="video/webm">
+              <source src="videos/ui-tour.mp4" type="video/mp4">
+            </video>
+            <div class="video-meta">
+              <h3>Web UI Walkthrough (Light &amp; Dark)</h3>
+              <p>
+                Tour the embedded Leptos SSR + WASM interface: fleet health dashboard, instant device search,
+                TR-181 parameter tree, live on-demand Commands tab, staged canary firmware rollout progress,
+                and TimescaleDB reports.
+              </p>
+            </div>
+          </article>
+
+          <article class="video-card">
+            <video controls playsinline preload="metadata" poster="screenshots/cli-demo-poster.png">
+              <source src="videos/cli-provisioning.webm" type="video/webm">
+              <source src="videos/cli-provisioning.mp4" type="video/mp4">
+            </video>
+            <div class="video-meta">
+              <h3>CLI &amp; On-Demand Protocol Commands</h3>
+              <p>
+                Real output from the <code>ferroacs</code> CLI over <code>/api/v1</code>: inspecting cluster
+                health, listing devices, executing TR-069/TR-369 commands (<code>AddObject</code>,
+                <code>Upload</code>, <code>GetParameterAttributes</code>, USP <code>Operate</code>), and
+                tracking staged firmware jobs.
+              </p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ARCHITECTURE & HIGHLIGHTS -->
+    <section id="features" class="alt">
+      <div class="wrap">
+        <div class="sec-head">
+          <h2>Built for ISP scale and operational sanity</h2>
+          <p>Inspired by FreeACS, rebuilt from scratch in Rust against the Broadband Forum specifications.</p>
+        </div>
+        <div class="cards">
+          <div class="card">
+            <div class="card-icon">01</div>
+            <h3>Single Binary + PostgreSQL</h3>
+            <p>
+              Embeds CWMP, USP (WebSocket + MQTT 5), STUN, Syslog, REST API, job scheduler, and the
+              Leptos web UI in one executable. PostgreSQL + TimescaleDB holds all state — no Redis,
+              Kafka, or Hazelcast to babysit.
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-icon">02</div>
+            <h3>Stateless Horizontal Scale</h3>
+            <p>
+              Run N identical nodes behind any load balancer. CWMP sessions, USP outstanding rounds,
+              E2E <code>SessionContext</code> SAR buffers, and background worker leases coordinate
+              cleanly via PostgreSQL <code>SKIP LOCKED</code> and advisory locks.
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-icon">03</div>
+            <h3>TR-069 &amp; TR-369 Unified</h3>
+            <p>
+              One protocol-agnostic device model, desired-config diff engine, service window planner,
+              and command queue serves both legacy CWMP CPEs and modern TR-369 USP agents seamlessly.
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-icon">04</div>
+            <h3>Correctness by Construction</h3>
+            <p>
+              Typestate CWMP sessions and USP rounds prevent illegal protocol transitions at compile time.
+              <code>#![forbid(unsafe_code)]</code>, compile-time checked <code>sqlx</code> queries, and a
+              type-checked provisioning rule DSL validated before saving.
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-icon">05</div>
+            <h3>Staged Canary Rollouts</h3>
+            <p>
+              Push firmware, vendor configs, parameters, reboots, or kicks to hierarchical JSONPath
+              groups with deterministic canary stages, soak times, stop rules (<code>a10/100</code>),
+              job chains, and cluster-wide download concurrency limits.
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-icon">06</div>
+            <h3>Real-Client Interop Verified</h3>
+            <p>
+              Every protocol milestone is verified in CI/interop against independent implementations:
+              <strong>SimulaTR69</strong> (Go CWMP CPE) and <strong>Broadband Forum OB-USP-Agent</strong>
+              over both WebSocket and MQTT 5 (plus TLS/mTLS).
+            </p>
+          </div>
+        </div>
+
+        <div class="arch-box" aria-label="ferroacs architecture diagram">
+          <svg viewBox="0 0 1080 230" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="CPEs and USP agents connect to stateless ferroacs nodes backed by PostgreSQL and TimescaleDB">
+            <defs>
+              <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#0d9488"/>
+                <stop offset="100%" stop-color="#0284c7"/>
+              </linearGradient>
+            </defs>
+            <!-- Left: Devices -->
+            <rect x="14" y="18" width="230" height="58" rx="10" fill="none" stroke="currentColor" stroke-opacity="0.3" stroke-width="1.5"/>
+            <text x="129" y="43" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">TR-069 CPE Fleet</text>
+            <text x="129" y="62" text-anchor="middle" fill="#64748b" font-size="12">HTTP/S CWMP · STUN · Syslog</text>
+
+            <rect x="14" y="90" width="230" height="58" rx="10" fill="none" stroke="currentColor" stroke-opacity="0.3" stroke-width="1.5"/>
+            <text x="129" y="115" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">TR-369 USP Agents</text>
+            <text x="129" y="134" text-anchor="middle" fill="#64748b" font-size="12">WebSocket (v1.usp) · MQTT 5 TLS</text>
+
+            <rect x="14" y="162" width="230" height="54" rx="10" fill="none" stroke="currentColor" stroke-opacity="0.3" stroke-width="1.5"/>
+            <text x="129" y="185" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Operators &amp; Automation</text>
+            <text x="129" y="203" text-anchor="middle" fill="#64748b" font-size="12">Leptos Web UI · CLI · /api/v1</text>
+
+            <!-- Arrows to LB/Nodes -->
+            <path d="M244 47 L330 95 M244 119 L330 119 M244 189 L330 142" stroke="#0d9488" stroke-width="2" fill="none"/>
+
+            <!-- Center: Stateless Nodes -->
+            <rect x="332" y="24" width="380" height="184" rx="14" fill="url(#accentGrad)" fill-opacity="0.12" stroke="url(#accentGrad)" stroke-width="2"/>
+            <text x="522" y="54" text-anchor="middle" fill="currentColor" font-size="16" font-weight="800">ferroacs-server (1..N Stateless Nodes)</text>
+            <rect x="352" y="72" width="162" height="52" rx="8" fill="none" stroke="#0d9488" stroke-opacity="0.5"/>
+            <text x="433" y="95" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">CWMP &amp; USP Engines</text>
+            <text x="433" y="113" text-anchor="middle" fill="#64748b" font-size="11">Typestate · 2-RTT Fast Path</text>
+
+            <rect x="530" y="72" width="162" height="52" rx="8" fill="none" stroke="#0d9488" stroke-opacity="0.5"/>
+            <text x="611" y="95" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">Decision &amp; Rules DSL</text>
+            <text x="611" y="113" text-anchor="middle" fill="#64748b" font-size="11">Service Windows · Quirks</text>
+
+            <rect x="352" y="138" width="162" height="52" rx="8" fill="none" stroke="#0284c7" stroke-opacity="0.5"/>
+            <text x="433" y="161" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">Jobs, CR &amp; Triggers</text>
+            <text x="433" y="179" text-anchor="middle" fill="#64748b" font-size="11">Canary · STUN · Syslog · SMTP</text>
+
+            <rect x="530" y="138" width="162" height="52" rx="8" fill="none" stroke="#0284c7" stroke-opacity="0.5"/>
+            <text x="611" y="161" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">UI + REST + /metrics</text>
+            <text x="611" y="179" text-anchor="middle" fill="#64748b" font-size="11">Leptos SSR/WASM · Prometheus</text>
+
+            <!-- Arrow to PG -->
+            <path d="M712 116 L798 116" stroke="#0284c7" stroke-width="2.5" fill="none"/>
+
+            <!-- Right: Postgres -->
+            <rect x="800" y="42" width="264" height="148" rx="14" fill="none" stroke="#0284c7" stroke-width="2"/>
+            <text x="932" y="76" text-anchor="middle" fill="currentColor" font-size="15" font-weight="800">PostgreSQL + TimescaleDB</text>
+            <text x="932" y="102" text-anchor="middle" fill="#64748b" font-size="12">16× Hash-Partitioned Devices</text>
+            <text x="932" y="122" text-anchor="middle" fill="#64748b" font-size="12">JSONB + GIN · Sessions · Commands</text>
+            <text x="932" y="142" text-anchor="middle" fill="#64748b" font-size="12">Hypertables: Events, Syslog, Logs</text>
+            <text x="932" y="162" text-anchor="middle" fill="#64748b" font-size="12">Leases &amp; SKIP LOCKED Queues</text>
+          </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREENSHOTS -->
+    <section id="screenshots">
+      <div class="wrap">
+        <div class="sec-head">
+          <h2>Responsive Web UI — Desktop, Tablet &amp; Phone</h2>
+          <p>Click any screenshot to inspect full resolution. Ships embedded inside <code>ferroacs-server</code>.</p>
+        </div>
+
+        <div class="gallery-controls" role="tablist" aria-label="Filter screenshots">
+          <button class="tab-btn active" type="button" data-filter="all">All views</button>
+          <button class="tab-btn" type="button" data-filter="fleet">Dashboard &amp; Fleet</button>
+          <button class="tab-btn" type="button" data-filter="commands">Devices &amp; Commands</button>
+          <button class="tab-btn" type="button" data-filter="jobs">Jobs &amp; Rules</button>
+          <button class="tab-btn" type="button" data-filter="ops">Reports &amp; Ops</button>
+        </div>
+
+        <div class="gallery-grid">
+          <figure class="shot-card" data-category="fleet">
+            <img loading="lazy" src="screenshots/dashboard-desktop-dark.png" alt="Fleet dashboard in dark theme">
+            <figcaption>
+              <strong>Fleet Dashboard (Dark)</strong>
+              <span>24 h session outcomes, software versions &amp; syslog breakdown.</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-category="fleet">
+            <img loading="lazy" src="screenshots/devices-desktop-light.png" alt="Devices fleet table with instant search">
+            <figcaption>
+              <strong>Devices Explorer</strong>
+              <span>Filter by ID, serial, IP, or unit type across TR-069 &amp; TR-369.</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-category="commands">
+            <img loading="lazy" src="screenshots/device-commands-desktop-light.png" alt="Device Commands tab for running TR-069 and TR-369 RPCs">
+            <figcaption>
+              <strong>On-Demand Commands Tab</strong>
+              <span>Execute AddObject, Upload, Attributes, USP Operate &amp; view JSON results.</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-category="commands">
+            <img loading="lazy" src="screenshots/device-commands-desktop-dark.png" alt="Device Commands tab in dark theme">
+            <figcaption>
+              <strong>Device Commands (Dark)</strong>
+              <span>Protocol-aware controls with live status badges and history.</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-category="commands">
+            <img loading="lazy" src="screenshots/device-desktop-light.png" alt="Device overview showing status, parameters, and management actions">
+            <figcaption>
+              <strong>Device Detail &amp; Actions</strong>
+              <span>Kick, ReadAll, Reboot, Factory Reset, Profile move &amp; Overrides.</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-category="jobs">
+            <img loading="lazy" src="screenshots/job-desktop-light.png" alt="Staged firmware rollout job progress">
+            <figcaption>
+              <strong>Staged Firmware Rollout</strong>
+              <span>Canary percentage stages, soak timers, stop rules &amp; device statuses.</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-category="jobs">
+            <img loading="lazy" src="screenshots/new-job-config-desktop-light.png" alt="New configuration job wizard with schema-validated editor">
+            <figcaption>
+              <strong>Schema-Validated Job Wizard</strong>
+              <span>Validates parameter types and constraints before creating a rollout.</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-category="jobs">
+            <img loading="lazy" src="screenshots/groups-builder-desktop-light.png" alt="Hierarchical group condition builder">
+            <figcaption>
+              <strong>Group Filter Builder</strong>
+              <span>Typed conditions compiled directly to PostgreSQL JSONPath.</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-category="ops">
+            <img loading="lazy" src="screenshots/profile-desktop-light.png" alt="Profile editor with provisioning rules DSL and service windows">
+            <figcaption>
+              <strong>Profile Rules &amp; Service Windows</strong>
+              <span>Type-checked provisioning rules DSL with weekly regular/disruptive windows.</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-category="ops">
+            <img loading="lazy" src="screenshots/reports-desktop-dark.png" alt="Multi-day TimescaleDB reports">
+            <figcaption>
+              <strong>TimescaleDB Reports</strong>
+              <span>24 h, 7-day, and 30-day provisioning &amp; syslog analytics.</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-category="ops">
+            <img loading="lazy" src="screenshots/cluster-tablet-dark.png" alt="Cluster health view showing live nodes">
+            <figcaption>
+              <strong>Cluster Health (Tablet)</strong>
+              <span>Live heartbeats from every stateless ferroacs node.</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-category="fleet">
+            <img loading="lazy" src="screenshots/dashboard-phone-light.png" alt="Mobile responsive dashboard view">
+            <figcaption>
+              <strong>Mobile-First Responsive Layout</strong>
+              <span>Full fleet control from phone, tablet, or desktop.</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- PROTOCOL COVERAGE -->
+    <section id="protocols" class="alt">
+      <div class="wrap">
+        <div class="sec-head">
+          <h2>Complete TR-069 &amp; TR-369 Protocol Support</h2>
+          <p>Both standards implemented natively with zero third-party ACS wrappers.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>TR-069 (CWMP 1.0–1.4)</th>
+                <th>TR-369 (USP 1.5)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Transport &amp; Security</strong></td>
+                <td>HTTP/S, Basic &amp; RFC 7616 Digest auth (shared + per-device), cookie &amp; IP fallback</td>
+                <td>WebSocket (<code>v1.usp</code>, cross-node Postgres outbox) &amp; MQTT 5 with TLS/mTLS (<code>rustls</code>)</td>
+              </tr>
+              <tr>
+                <td><strong>Session Layer</strong></td>
+                <td>Typestate SOAP 1.1 sessions, <code>ParameterKey</code> 2-RTT fast path, CPE quirks</td>
+                <td><code>NoSessionContext</code> + persisted E2E <code>SessionContext</code> with SAR segmentation &amp; reassembly</td>
+              </tr>
+              <tr>
+                <td><strong>Discovery &amp; Sync</strong></td>
+                <td><code>Inform</code>, <code>GetParameterNames</code>, <code>GetParameterValues</code>, <code>SetParameterValues</code> (incl. <code>Status=1</code> reboot)</td>
+                <td><code>OnBoardRequest</code>, <code>Boot!</code>, <code>Periodic!</code>, <code>GetSupportedDM</code>, <code>Get</code>, <code>Set</code>, <code>ValueChange</code> live merge</td>
+              </tr>
+              <tr>
+                <td><strong>Firmware &amp; Files</strong></td>
+                <td><code>Download</code> + <code>TransferComplete</code>, <code>Upload</code> + <code>PUT/POST /uploads/{id}/{token}</code> sink</td>
+                <td><code>Operate FirmwareImage.{i}.Download()</code> + <code>OperationComplete</code> + post-boot verification</td>
+              </tr>
+              <tr>
+                <td><strong>On-Demand Commands</strong></td>
+                <td><code>AddObject</code> (+ initial SPV), <code>DeleteObject</code>, <code>Get/SetParameterAttributes</code>, <code>ScheduleInform</code>, <code>ChangeDUState</code> + <code>DUStateChangeComplete</code></td>
+                <td><code>Add</code>, <code>Delete</code>, <code>GetInstances</code>, <code>GetSupportedProtocol</code>, sync &amp; async <code>Operate</code>, <code>Subscribe</code> / <code>Unsubscribe</code></td>
+              </tr>
+              <tr>
+                <td><strong>Wake-Up / Kick</strong></td>
+                <td>HTTP Digest/Basic CR, TR-111 Annex G UDP CR, built-in STUN server</td>
+                <td>Direct controller-initiated rounds over active WebSocket or MQTT subscription</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- PERFORMANCE -->
+    <section id="performance">
+      <div class="wrap">
+        <div class="sec-head">
+          <h2>Measured on 1,000,000 devices — on one machine</h2>
+          <p>
+            Server, PostgreSQL 17 + TimescaleDB, and load generator sharing a single 8-core desktop
+            (<a href="https://github.com/jarlah/ferroacs/blob/master/design/PERFORMANCE.md" target="_blank" rel="noopener">full methodology &amp; tuning report</a>).
+          </p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Benchmark Scenario</th>
+                <th>Target Rate</th>
+                <th>Achieved</th>
+                <th>Session p50 / p99</th>
+                <th>HTTP p99</th>
+                <th>Failed</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>1M devices — post-reboot first contact</strong> (2 RPCs/session)</td>
+                <td class="num">116 / s</td>
+                <td class="num">116 / s</td>
+                <td class="num">5.0 / 6.1 ms</td>
+                <td class="num">2.2 ms</td>
+                <td class="num">0</td>
+              </tr>
+              <tr>
+                <td><strong>100k warmed devices — steady state</strong> (fast path)</td>
+                <td class="num">116 / s</td>
+                <td class="num">116 / s</td>
+                <td class="num">3.1 / 3.9 ms</td>
+                <td class="num">2.2 ms</td>
+                <td class="num">0</td>
+              </tr>
+              <tr>
+                <td><strong>10× mass-reconnect burst</strong></td>
+                <td class="num">1,160 / s</td>
+                <td class="num">1,160 / s</td>
+                <td class="num">2.7 / 3.2 ms</td>
+                <td class="num">1.8 ms</td>
+                <td class="num">0</td>
+              </tr>
+              <tr>
+                <td><strong>Single-node ceiling probe</strong> (5,000/s offered)</td>
+                <td class="num">—</td>
+                <td class="num">3,322 / s</td>
+                <td class="num">~285M sessions/day</td>
+                <td class="num">—</td>
+                <td class="num">0</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- MAIN CTA: DOWNLOAD & TRY IT OUT -->
+    <section id="quickstart" class="alt">
+      <div class="wrap">
+        <div class="cta-box">
+          <div class="cta-top">
+            <div>
+              <h2>Download the latest release &amp; try it in 60 seconds</h2>
+              <p>Grab prebuilt Linux binaries, launch Docker Compose with simulated devices, or inspect the CLI.</p>
+            </div>
+            <div class="nav-actions">
+              <a class="btn btn-primary btn-lg" href="https://github.com/jarlah/ferroacs/releases/latest" target="_blank" rel="noopener">
+                Download Latest Release
+              </a>
+              <a class="btn btn-lg" href="https://github.com/jarlah/ferroacs" target="_blank" rel="noopener">
+                View Source on GitHub
+              </a>
+            </div>
+          </div>
+
+          <div class="code-tabs" role="tablist">
+            <button class="tab-btn active" type="button" data-code-tab="docker">Docker Compose (Fastest)</button>
+            <button class="tab-btn" type="button" data-code-tab="release">Release Binary</button>
+            <button class="tab-btn" type="button" data-code-tab="cli">CLI &amp; Simulator</button>
+          </div>
+
+          <div class="code-panel active" data-code-panel="docker">
+            <button class="copy-btn" type="button">Copy</button>
+<pre># 1. Clone and boot ferroacs + TimescaleDB + Mosquitto
+git clone https://github.com/jarlah/ferroacs.git
+cd ferroacs
+docker compose up -d
+
+# 2. Seed 50 simulated TR-069 devices immediately
+docker compose exec ferroacs ferroacs-sim load \
+  --acs http://127.0.0.1:8080/cwmp \
+  --username acs --password acs \
+  --devices 50 --rate 25 --duration 3
+
+# 3. Open the Web UI at http://localhost:8080  (admin / admin-password)</pre>
+          </div>
+
+          <div class="code-panel" data-code-panel="release">
+            <button class="copy-btn" type="button">Copy</button>
+<pre># 1. Download &amp; verify the latest release tarball from GitHub Releases
+tar -xzf ferroacs-v*-x86_64-unknown-linux-gnu.tar.gz
+cd ferroacs-v*-x86_64-unknown-linux-gnu
+
+# 2. Prepare PostgreSQL 15+ with TimescaleDB
+createdb ferroacs
+psql ferroacs -c 'CREATE EXTENSION IF NOT EXISTS timescaledb'
+
+# 3. Run ferroacs-server (migrations run automatically on startup)
+FERROACS_DATABASE_URL=postgres://user:pass@localhost/ferroacs \
+FERROACS_SECRET_KEY=$(openssl rand -hex 32) \
+FERROACS_ADMIN_PASSWORD=change-me \
+./ferroacs-server --config config/ferroacs.toml</pre>
+          </div>
+
+          <div class="code-panel" data-code-panel="cli">
+            <button class="copy-btn" type="button">Copy</button>
+<pre>export FERROACS_URL=http://localhost:8080
+export FERROACS_USER=admin
+export FERROACS_PASSWORD=admin-password
+
+# Inspect cluster &amp; fleet
+ferroacs status
+ferroacs device list
+
+# Run live TR-069 &amp; TR-369 protocol commands
+ferroacs device add-object 00D09E-SimGW-0001 Device.NAT.PortMapping. --param ExternalPort=8080 --kick
+ferroacs device upload 00D09E-SimGW-0001 --kick
+ferroacs device operate os::00D09E-DEV1 "Device.SelfTestDiagnostics()" --kick
+ferroacs device commands 00D09E-SimGW-0001</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-grid">
+      <div>
+        <strong>ferroacs</strong> — Open-source TR-069 &amp; TR-369 ACS in Rust (MIT / Apache-2.0).<br>
+        Inspired by the archived <a href="https://github.com/freeacs" target="_blank" rel="noopener">FreeACS</a> repos;
+        interop-tested with <a href="https://github.com/localhots/SimulaTR69" target="_blank" rel="noopener">SimulaTR69</a>
+        and <a href="https://github.com/BroadbandForum/obuspa" target="_blank" rel="noopener">BBF OB-USP-Agent</a>;
+        built with human-directed, AI-assisted engineering.
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/jarlah/ferroacs/releases/latest" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/jarlah/ferroacs/tree/master/design" target="_blank" rel="noopener">Architecture &amp; ADRs</a>
+        <a href="https://github.com/jarlah/ferroacs/blob/master/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a>
+        <a href="https://github.com/jarlah/ferroacs/blob/master/SECURITY.md" target="_blank" rel="noopener">Security</a>
+        <a href="https://github.com/jarlah/ferroacs/blob/master/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Lightbox modal -->
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview">
+    <div class="lightbox-inner">
+      <div class="lightbox-head">
+        <strong id="lightbox-title"></strong>
+        <button id="lightbox-close" class="btn" type="button">Close (Esc)</button>
+      </div>
+      <img id="lightbox-img" alt="">
+    </div>
+  </div>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

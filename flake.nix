@@ -27,7 +27,7 @@
         overlays = [(import rust-overlay)];
         # TimescaleDB Community Edition (continuous aggregates, retention
         # policies) is TSL-licensed, which nixpkgs classes as unfree. Allow
-        # exactly that package; see docs/adr/0002-timescaledb-tsl.md.
+        # exactly that package; see design/adr/0002-timescaledb-tsl.md.
         config.allowUnfreePredicate = pkg: builtins.elem (nixpkgs.lib.getName pkg) ["timescaledb"];
       };
   in {

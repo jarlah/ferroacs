@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability
+    url: https://github.com/jarlah/ferroacs/security/advisories/new
+    about: Privately report security vulnerabilities instead of opening a public issue.
+  - name: Design & Architecture Docs (ADRs)
+    url: https://github.com/jarlah/ferroacs/tree/master/design
+    about: Browse architecture decision records, feature parity matrix, and benchmarks.

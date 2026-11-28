@@ -572,7 +572,7 @@ pub async fn set_credentials(
     Ok(())
 }
 
-/// Mutable device state re-read under a row lock (see docs/adr/0017-locking.md).
+/// Mutable device state re-read under a row lock (see design/adr/0017-locking.md).
 #[derive(Debug, Clone)]
 pub struct Locked {
     pub current_job: Option<CurrentJob>,

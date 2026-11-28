@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen", "dep:web-sys", "dep:wasm-bindgen-futures", "dep:js-sys"]
+hydrate = ["leptos/hydrate", "time/wasm-bindgen", "dep:console_error_panic_hook", "dep:wasm-bindgen", "dep:web-sys", "dep:wasm-bindgen-futures", "dep:js-sys"]
 ssr = ["leptos/ssr", "leptos_meta/ssr", "leptos_router/ssr", "dep:leptos_axum", "dep:ferroacs-storage", "dep:ferroacs-rules", "dep:sqlx", "dep:axum", "dep:argon2", "dep:uuid"]
 
 [dependencies]

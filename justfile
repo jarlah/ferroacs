@@ -98,7 +98,7 @@ usp-golden:
 interop: db-up
     ./scripts/interop.sh
 
-# Sustained + burst load test (see docs/PERFORMANCE.md)
+# Sustained + burst load test (see design/PERFORMANCE.md)
 loadtest devices="1000000" rate="116" burst="1160" duration="300": db-up
     cargo build --release -p ferroacs-server -p ferroacs-sim
     ./scripts/loadtest.sh {{devices}} {{rate}} {{burst}} {{duration}}

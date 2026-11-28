@@ -625,7 +625,7 @@ async fn on_inform(
     };
     let (s, env) = session::accept_inform(version, request_id, data);
     sessions::insert(&state.pool, sid, &id, Some(&client_ip), &s.store()).await?;
-    // Newest session wins (docs/adr/0017-locking.md).
+    // Newest session wins (design/adr/0017-locking.md).
     sessions::supersede(&state.pool, &id, sid).await?;
     let (resp, out) = xml_response_body(&env, Some(sid), WriteOptions { next_level_numeric });
     log_exchange(state, &id, debug, false, &out).await;

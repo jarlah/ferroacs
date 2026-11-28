@@ -17,5 +17,5 @@ engine. It has no I/O and no async, and it compiles for wasm (the UI shares thes
   ParameterKey fast path); `decide` picks the actions.
 - `device`, `syslog_expr`, `trigger`: the remaining domain types.
 
-Where this crate deliberately differs from FreeACS, `docs/PARITY.md` §16 records why.
+Where this crate deliberately differs from FreeACS, `design/PARITY.md` §16 records why.
 Tests: `cargo test -p ferroacs-model` (unit and property tests).

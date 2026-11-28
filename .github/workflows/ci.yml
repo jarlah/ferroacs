@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  DATABASE_URL: postgres://ferroacs:ferroacs@127.0.0.1:5432/ferroacs
+
+jobs:
+  check:
+    name: Format, Clippy, Tests, SQLx & Deny
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: timescale/timescaledb:latest-pg17
+        env:
+          POSTGRES_USER: ferroacs
+          POSTGRES_PASSWORD: ferroacs
+          POSTGRES_DB: ferroacs
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ferroacs -d ferroacs"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system packages (mosquitto, openssl)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mosquitto openssl pkg-config libssl-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo tools (nextest, sqlx-cli, cargo-deny)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest,sqlx-cli,cargo-deny
+
+      - name: Run database migrations
+        run: sqlx migrate run --source crates/ferroacs-storage/migrations
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy (native, all targets)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Clippy (WASM UI hydrate)
+        run: cargo clippy -p ferroacs-ui --lib --target wasm32-unknown-unknown --no-default-features --features hydrate -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo nextest run --workspace --no-fail-fast
+
+      - name: Verify SQLx offline metadata
+        run: cargo sqlx prepare --workspace --check -- --all-targets
+
+      - name: Dependency audit (cargo-deny)
+        run: cargo deny check
+
+  docker:
+    name: Docker build check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

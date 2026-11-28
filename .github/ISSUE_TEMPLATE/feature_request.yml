@@ -1,0 +1,29 @@
+name: Feature request
+description: Propose a new TR-069/TR-369 capability, API/CLI/UI improvement, or enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What operational or protocol workflow are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you'd like ferroacs to behave (API, CLI, UI, or protocol flow).
+    validations:
+      required: true
+  - type: input
+    id: spec
+    attributes:
+      label: Relevant Broadband Forum spec / section (optional)
+      placeholder: e.g. TR-069 A.4.1.x, TR-369 §7.x, TR-181 Device:...
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative designs you considered.

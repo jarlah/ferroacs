@@ -1,5 +1,5 @@
 //! `ferroacs` command-line client over the REST API (ADR-0014). FreeACS shell commands map to
-//! `ferroacs <noun> <verb>`, see docs/PARITY.md §12.
+//! `ferroacs <noun> <verb>`, see design/PARITY.md §12.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;

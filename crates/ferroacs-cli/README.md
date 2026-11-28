@@ -17,4 +17,4 @@ ferroacs syslog search --unit-type 1 --contains "link down"
 ```
 
 Run `ferroacs --help` and `ferroacs <noun> --help` for the full command set. Each FreeACS
-shell command maps to one of these; see `docs/PARITY.md` §12 for the mapping.
+shell command maps to one of these; see `design/PARITY.md` §12 for the mapping.
