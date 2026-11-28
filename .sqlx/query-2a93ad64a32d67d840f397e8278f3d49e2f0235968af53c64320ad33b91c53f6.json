@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT d.device_id AS \"device_id: DeviceId\", d.protocol, d.unit_type_id AS \"unit_type_id: UnitTypeId\",\n                  u.updated_at AS unit_type_version,\n                  d.profile_id AS \"profile_id: ProfileId\", p.params AS \"profile_params: Json<Values>\", p.rules AS profile_rules,\n                  p.updated_at AS profile_version,\n                  p.service_window AS \"service_window: Json<ServiceWindowPolicy>\",\n                  f.id AS \"fw_id?: FileId\", f.name AS \"fw_name?\", f.size AS \"fw_size?\", f.sha256 AS \"fw_sha256?\",\n                  f.version AS \"fw_version?\", f.target_name AS \"fw_target?\",\n                  d.serial, d.software_version, d.periodic_interval, d.overrides AS \"overrides: Json<Values>\",\n                  d.provisioning_mode, d.pending_action, d.discover_requested, d.applied_key, d.last_verified_at,\n                  d.current_job AS \"current_job: Json<CurrentJob>\", d.job_history AS \"job_history: Json<JobHistory>\",\n                  d.in_disruptive_chain, d.cpe_username, d.cpe_password_hash, d.cpe_digest_ha1, d.debug_until,\n                  d.first_seen_at,\n                  (SELECT coalesce(jsonb_agg(jsonb_build_object(\n                        'id', j.id, 'kind', j.kind, 'class', j.action_class, 'status', j.status,\n                        'group_id', j.group_id, 'filter', g.effective_filter, 'depends_on', j.depends_on,\n                        'repeat_count', j.repeat_count, 'repeat_interval_secs', j.repeat_interval_secs,\n                        'stages', j.stages, 'current_stage', j.current_stage, 'params', j.params,\n                        'stop_rules', j.stop_rules,\n                        'file', CASE WHEN jf.id IS NULL THEN NULL ELSE jsonb_build_object(\n                            'id', jf.id, 'kind', jf.kind, 'url_path', 'files/' || jf.id || '/' || jf.name,\n                            'size', jf.size, 'sha256_hex', jf.sha256, 'version', jf.version,\n                            'target_name', jf.target_name) END\n                     ) ORDER BY j.id), '[]'::jsonb)\n                   FROM jobs j JOIN groups g ON g.id = j.group_id LEFT JOIN files jf ON jf.id = j.file_id\n                   WHERE j.unit_type_id = d.unit_type_id AND j.status = 'started' AND j.kind <> 'kick')\n                   AS \"active_jobs!: Json<Vec<ActiveJob>>\"\n           FROM devices d\n           JOIN profiles p ON p.id = d.profile_id\n           JOIN unit_types u ON u.id = d.unit_type_id\n           LEFT JOIN files f ON f.id = p.firmware_file_id\n           WHERE d.device_id = $1",
+  "query": "SELECT d.device_id AS \"device_id: DeviceId\", d.protocol, d.unit_type_id AS \"unit_type_id: UnitTypeId\",\n                  u.updated_at AS unit_type_version,\n                  d.profile_id AS \"profile_id: ProfileId\", p.params AS \"profile_params: Json<Values>\", p.rules AS profile_rules,\n                  p.updated_at AS profile_version,\n                  p.service_window AS \"service_window: Json<ServiceWindowPolicy>\",\n                  f.id AS \"fw_id?: FileId\", f.name AS \"fw_name?\", f.size AS \"fw_size?\", f.sha256 AS \"fw_sha256?\",\n                  f.version AS \"fw_version?\", f.target_name AS \"fw_target?\",\n                  d.serial, d.software_version, d.periodic_interval, d.overrides AS \"overrides: Json<Values>\",\n                  d.provisioning_mode, d.pending_action, d.discover_requested, d.applied_key, d.last_verified_at,\n                  d.current_job AS \"current_job: Json<CurrentJob>\", d.job_history AS \"job_history: Json<JobHistory>\",\n                  d.in_disruptive_chain, d.cpe_username, d.cpe_password_hash, d.cpe_digest_ha1, d.debug_until,\n                  d.first_seen_at, d.cr_username, d.cr_password,\n                  (SELECT coalesce(jsonb_agg(jsonb_build_object(\n                        'id', j.id, 'kind', j.kind, 'class', j.action_class, 'status', j.status,\n                        'group_id', j.group_id, 'filter', g.effective_filter, 'depends_on', j.depends_on,\n                        'repeat_count', j.repeat_count, 'repeat_interval_secs', j.repeat_interval_secs,\n                        'stages', j.stages, 'current_stage', j.current_stage, 'params', j.params,\n                        'stop_rules', j.stop_rules,\n                        'file', CASE WHEN jf.id IS NULL THEN NULL ELSE jsonb_build_object(\n                            'id', jf.id, 'kind', jf.kind, 'url_path', 'files/' || jf.id || '/' || jf.name,\n                            'size', jf.size, 'sha256_hex', jf.sha256, 'version', jf.version,\n                            'target_name', jf.target_name) END\n                     ) ORDER BY j.id), '[]'::jsonb)\n                   FROM jobs j JOIN groups g ON g.id = j.group_id LEFT JOIN files jf ON jf.id = j.file_id\n                   WHERE j.unit_type_id = d.unit_type_id AND j.status = 'started' AND j.kind <> 'kick')\n                   AS \"active_jobs!: Json<Vec<ActiveJob>>\"\n           FROM devices d\n           JOIN profiles p ON p.id = d.profile_id\n           JOIN unit_types u ON u.id = d.unit_type_id\n           LEFT JOIN files f ON f.id = p.firmware_file_id\n           WHERE d.device_id = $1",
   "describe": {
     "columns": [
       {
@@ -357,6 +357,28 @@
       },
       {
         "ordinal": 32,
+        "name": "cr_username",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "cr_username"
+          }
+        }
+      },
+      {
+        "ordinal": 33,
+        "name": "cr_password",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "cr_password"
+          }
+        }
+      },
+      {
+        "ordinal": 34,
         "name": "active_jobs!: Json<Vec<ActiveJob>>",
         "type_info": "Jsonb",
         "origin": "Expression"
@@ -400,8 +422,10 @@
       true,
       true,
       true,
+      true,
+      true,
       null
     ]
   },
-  "hash": "2c54bf1727f5cc162d4052bef403f4122ea51fc76799ca802c51f657c605bb30"
+  "hash": "2a93ad64a32d67d840f397e8278f3d49e2f0235968af53c64320ad33b91c53f6"
 }

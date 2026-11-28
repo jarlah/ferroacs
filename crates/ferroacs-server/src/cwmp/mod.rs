@@ -461,6 +461,9 @@ async fn register(state: &AppState, id: &DeviceId, inform: &Inform) -> anyhow::R
             oui: Some(inform.device_id.oui.clone()),
             product_class: inform.device_id.product_class.clone(),
             serial: Some(inform.device_id.serial_number.clone()),
+            // SD-29: the ACS owns the connection-request credentials.
+            cr_username: Some(inform.device_id.serial_number.as_str().to_owned()),
+            cr_password: Some(uuid::Uuid::new_v4().simple().to_string()[..20].to_owned()),
         },
     )
     .await?;

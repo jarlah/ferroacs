@@ -13,6 +13,7 @@ pub const LEASE: &str = "job-scheduler";
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TickReport {
     pub jobs: usize,
+    pub kicks_enqueued: u64,
     pub paused: Vec<(ferroacs_model::ids::JobId, String)>,
     pub stage_advances: usize,
     pub timed_out: usize,
@@ -39,16 +40,17 @@ async fn stages(pool: &PgPool, job: &Job, now: OffsetDateTime) -> StorageResult<
         (false, _) => None,
     };
     if let Some(t) = filled_at
-        && now - t >= Duration::seconds(i64::from(stage.soak_secs)) {
-            let next = job.current_stage + 1;
-            let next_limit = usize::try_from(next)
-                .ok()
-                .and_then(|i| job.stages.get(i))
-                .map(|s| i64::try_from(s.limit(group_size)).unwrap_or(i64::MAX));
-            jobs_admin::set_stage(pool, job.id, next, next_limit, None).await?;
-            tracing::info!(job = %job.id, stage = next, limit = ?next_limit, "rollout stage advanced");
-            return Ok(true);
-        }
+        && now - t >= Duration::seconds(i64::from(stage.soak_secs))
+    {
+        let next = job.current_stage + 1;
+        let next_limit = usize::try_from(next)
+            .ok()
+            .and_then(|i| job.stages.get(i))
+            .map(|s| i64::try_from(s.limit(group_size)).unwrap_or(i64::MAX));
+        jobs_admin::set_stage(pool, job.id, next, next_limit, None).await?;
+        tracing::info!(job = %job.id, stage = next, limit = ?next_limit, "rollout stage advanced");
+        return Ok(true);
+    }
     if job.stage_limit != Some(limit) || job.stage_filled_at != filled_at {
         jobs_admin::set_stage(pool, job.id, job.current_stage, Some(limit), filled_at).await?;
     }
@@ -87,6 +89,10 @@ pub async fn tick(pool: &PgPool, now: OffsetDateTime) -> StorageResult<TickRepor
     report.jobs = jobs.len();
     for job in &jobs {
         if job.kind == JobKind::Kick {
+            // KICK jobs push connection requests to every device of the group (J-14).
+            report.kicks_enqueued +=
+                ferroacs_storage::cr_queue::enqueue_kick_job(pool, job.id, job.group_id, now)
+                    .await?;
             continue;
         }
         if let Some(reason) = stop_rules(pool, job, now).await? {

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET pending_action = $2, updated_at = now() WHERE device_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "86be37c77a5aab6977412659a7bfbd59e9e7a21e04f6ac7a8f630db8d70cef36"
+}

@@ -15,6 +15,10 @@ pub struct Inner {
     pub config: Config,
     pub node_id: String,
     pub unit_types: UnitTypeMemo,
+    /// Outgoing HTTP (connection requests, webhooks).
+    pub http: reqwest::Client,
+    /// The STUN socket, once bound; UDP connection requests are sent from it (cr.rs).
+    pub stun_socket: std::sync::OnceLock<Arc<tokio::net::UdpSocket>>,
 }
 
 impl std::ops::Deref for AppState {
@@ -31,6 +35,11 @@ impl AppState {
             config,
             node_id,
             unit_types: UnitTypeMemo::default(),
+            http: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .unwrap_or_default(),
+            stun_socket: std::sync::OnceLock::new(),
         }))
     }
 }

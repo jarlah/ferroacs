@@ -87,6 +87,8 @@ pub struct Bundle {
     pub cpe_digest_ha1: Option<String>,
     pub debug_until: Option<OffsetDateTime>,
     pub first_seen_at: Option<OffsetDateTime>,
+    pub cr_username: Option<String>,
+    pub cr_password: Option<String>,
     pub active_jobs: Vec<ActiveJob>,
 }
 
@@ -124,6 +126,8 @@ struct BundleRow {
     cpe_digest_ha1: Option<String>,
     debug_until: Option<OffsetDateTime>,
     first_seen_at: Option<OffsetDateTime>,
+    cr_username: Option<String>,
+    cr_password: Option<String>,
     active_jobs: Json<Vec<ActiveJob>>,
 }
 
@@ -185,6 +189,8 @@ impl TryFrom<BundleRow> for Bundle {
             cpe_digest_ha1: r.cpe_digest_ha1,
             debug_until: r.debug_until,
             first_seen_at: r.first_seen_at,
+            cr_username: r.cr_username,
+            cr_password: r.cr_password,
             active_jobs: r.active_jobs.0,
         })
     }
@@ -205,7 +211,7 @@ pub async fn load_bundle(pool: &PgPool, id: &DeviceId) -> StorageResult<Option<B
                   d.provisioning_mode, d.pending_action, d.discover_requested, d.applied_key, d.last_verified_at,
                   d.current_job AS "current_job: Json<CurrentJob>", d.job_history AS "job_history: Json<JobHistory>",
                   d.in_disruptive_chain, d.cpe_username, d.cpe_password_hash, d.cpe_digest_ha1, d.debug_until,
-                  d.first_seen_at,
+                  d.first_seen_at, d.cr_username, d.cr_password,
                   (SELECT coalesce(jsonb_agg(jsonb_build_object(
                         'id', j.id, 'kind', j.kind, 'class', j.action_class, 'status', j.status,
                         'group_id', j.group_id, 'filter', g.effective_filter, 'depends_on', j.depends_on,
@@ -255,12 +261,15 @@ pub struct NewDevice {
     pub oui: Option<Oui>,
     pub product_class: Option<ProductClass>,
     pub serial: Option<SerialNumber>,
+    /// Connection-request credentials the ACS will set on the device (SD-29).
+    pub cr_username: Option<String>,
+    pub cr_password: Option<String>,
 }
 
 pub async fn create(pool: &PgPool, d: &NewDevice) -> StorageResult<()> {
     sqlx::query!(
-        "INSERT INTO devices (device_id, protocol, unit_type_id, profile_id, oui, product_class, serial)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        "INSERT INTO devices (device_id, protocol, unit_type_id, profile_id, oui, product_class, serial, cr_username, cr_password)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         &d.device_id as &DeviceId,
         d.protocol.as_str(),
         d.unit_type_id as UnitTypeId,
@@ -268,6 +277,8 @@ pub async fn create(pool: &PgPool, d: &NewDevice) -> StorageResult<()> {
         d.oui.as_ref().map(Oui::as_str),
         d.product_class.as_ref().map(ProductClass::as_str),
         d.serial.as_ref().map(SerialNumber::as_str),
+        d.cr_username.as_deref(),
+        d.cr_password.as_deref(),
     )
     .execute(pool)
     .await
@@ -278,8 +289,8 @@ pub async fn create(pool: &PgPool, d: &NewDevice) -> StorageResult<()> {
 /// Like [`create`] but a no-op if the device exists (concurrent auto-registration).
 pub async fn create_if_missing(pool: &PgPool, d: &NewDevice) -> StorageResult<()> {
     sqlx::query!(
-        "INSERT INTO devices (device_id, protocol, unit_type_id, profile_id, oui, product_class, serial)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (device_id) DO NOTHING",
+        "INSERT INTO devices (device_id, protocol, unit_type_id, profile_id, oui, product_class, serial, cr_username, cr_password)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (device_id) DO NOTHING",
         &d.device_id as &DeviceId,
         d.protocol.as_str(),
         d.unit_type_id as UnitTypeId,
@@ -287,6 +298,8 @@ pub async fn create_if_missing(pool: &PgPool, d: &NewDevice) -> StorageResult<()
         d.oui.as_ref().map(Oui::as_str),
         d.product_class.as_ref().map(ProductClass::as_str),
         d.serial.as_ref().map(SerialNumber::as_str),
+        d.cr_username.as_deref(),
+        d.cr_password.as_deref(),
     )
     .execute(pool)
     .await?;
@@ -622,4 +635,100 @@ pub async fn lock(
         job_history: r.job_history.0,
         overrides: r.overrides.0,
     }))
+}
+
+/// What a connection request needs to know about a device.
+#[derive(Debug, Clone)]
+pub struct CrInfo {
+    pub device_id: DeviceId,
+    pub protocol: Protocol,
+    pub connection_request_url: Option<String>,
+    pub udp_connection_request_address: Option<String>,
+    pub ip: Option<String>,
+    pub cr_username: Option<String>,
+    pub cr_password: Option<String>,
+}
+
+pub async fn cr_info(pool: &PgPool, id: &DeviceId) -> StorageResult<Option<CrInfo>> {
+    sqlx::query!(
+        r#"SELECT device_id AS "device_id: DeviceId", protocol, connection_request_url, udp_connection_request_address,
+                  ip, cr_username, cr_password
+           FROM devices WHERE device_id = $1"#,
+        id as &DeviceId
+    )
+    .fetch_optional(pool)
+    .await?
+    .map(|r| {
+        Ok(CrInfo {
+            device_id: r.device_id,
+            protocol: parse("devices", &r.protocol)?,
+            connection_request_url: r.connection_request_url,
+            udp_connection_request_address: r.udp_connection_request_address,
+            ip: r.ip,
+            cr_username: r.cr_username,
+            cr_password: r.cr_password,
+        })
+    })
+    .transpose()
+}
+
+/// Updates the UDP connection-request address learnt by the STUN server (TR-111 Part 2).
+/// The device is identified by its STUN USERNAME, which ferroacs sets to the CR username.
+pub async fn set_udp_binding(
+    pool: &PgPool,
+    stun_username: &str,
+    address: &str,
+) -> StorageResult<u64> {
+    Ok(sqlx::query!(
+        "UPDATE devices SET udp_connection_request_address = $2, updated_at = now()
+         WHERE cr_username = $1 AND udp_connection_request_address IS DISTINCT FROM $2",
+        stun_username,
+        address
+    )
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
+/// Operator request for a one-shot disruptive action (FreeACS `Reset=1` / `Restart=1`).
+pub async fn set_pending_action(
+    pool: &PgPool,
+    id: &DeviceId,
+    action: Option<PendingAction>,
+) -> StorageResult<()> {
+    let n = sqlx::query!(
+        "UPDATE devices SET pending_action = $2, updated_at = now() WHERE device_id = $1",
+        id as &DeviceId,
+        action.map(PendingAction::as_str),
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if n == 0 {
+        return Err(StorageError::NotFound("device"));
+    }
+    Ok(())
+}
+
+/// Provisioning mode (FreeACS `readall` / `regular`) and discovery request.
+pub async fn set_mode(
+    pool: &PgPool,
+    id: &DeviceId,
+    mode: ProvisioningMode,
+    discover: bool,
+) -> StorageResult<()> {
+    let n = sqlx::query!(
+        "UPDATE devices SET provisioning_mode = $2, discover_requested = discover_requested OR $3, updated_at = now()
+         WHERE device_id = $1",
+        id as &DeviceId,
+        mode.as_str(),
+        discover,
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if n == 0 {
+        return Err(StorageError::NotFound("device"));
+    }
+    Ok(())
 }

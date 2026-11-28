@@ -62,6 +62,8 @@ async fn add_device(
             oui: None,
             product_class: None,
             serial: None,
+            cr_username: None,
+            cr_password: None,
         },
     )
     .await

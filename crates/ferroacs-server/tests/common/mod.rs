@@ -13,6 +13,7 @@ use sqlx::PgPool;
 pub struct TestServer {
     pub base: String,
     pub pool: PgPool,
+    pub state: ferroacs_server::AppState,
     _shutdown: tokio::sync::oneshot::Sender<()>,
 }
 
@@ -30,6 +31,7 @@ pub fn config() -> Config {
     c.cwmp.password = Some("acs-pass".into());
     c.provisioning.registration = Registration::Discovery;
     c.workers = false;
+    c.stun.listen = "127.0.0.1:0".parse().unwrap();
     c
 }
 
@@ -39,9 +41,11 @@ pub async fn start(pool: PgPool, mut cfg: Config) -> TestServer {
     let base = format!("http://{addr}");
     cfg.public_url.clone_from(&base);
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-    let p = pool.clone();
+    let state = ferroacs_server::AppState::new(pool.clone(), cfg, "test-node".into());
+    ferroacs_server::start_udp_services(&state).await.unwrap();
+    let s2 = state.clone();
     tokio::spawn(async move {
-        ferroacs_server::serve_with_pool(p, cfg, listener, async {
+        ferroacs_server::serve_state(s2, listener, async {
             let _ = rx.await;
         })
         .await
@@ -50,6 +54,7 @@ pub async fn start(pool: PgPool, mut cfg: Config) -> TestServer {
     TestServer {
         base,
         pool,
+        state,
         _shutdown: tx,
     }
 }

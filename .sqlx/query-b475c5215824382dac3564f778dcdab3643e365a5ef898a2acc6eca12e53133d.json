@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET udp_connection_request_address = $2, updated_at = now()\n         WHERE cr_username = $1 AND udp_connection_request_address IS DISTINCT FROM $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b475c5215824382dac3564f778dcdab3643e365a5ef898a2acc6eca12e53133d"
+}

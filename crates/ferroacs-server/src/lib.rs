@@ -3,12 +3,15 @@
 
 pub mod app;
 pub mod config;
+pub mod cr;
 pub mod cwmp;
 pub mod files;
 pub mod health;
 pub mod memo;
 pub mod provisioning;
 pub mod rules;
+pub mod stun;
+pub mod usp;
 
 use std::net::SocketAddr;
 
@@ -31,6 +34,19 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// Serves a prepared state (integration tests keep a handle to it).
+pub async fn serve_state(
+    state: AppState,
+    listener: tokio::net::TcpListener,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
+    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await?;
+    Ok(())
+}
+
 /// Serves on an existing pool (used by integration tests).
 pub async fn serve_with_pool(
     pool: sqlx::PgPool,
@@ -43,6 +59,7 @@ pub async fn serve_with_pool(
         .clone()
         .unwrap_or_else(|| format!("node-{}", uuid::Uuid::new_v4().simple()));
     let state = AppState::new(pool, config, node_id);
+    start_udp_services(&state).await?;
     spawn_workers(&state);
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app)
@@ -51,11 +68,24 @@ pub async fn serve_with_pool(
     Ok(())
 }
 
+/// Binds the STUN server (TR-111) if enabled.
+pub async fn start_udp_services(state: &AppState) -> anyhow::Result<()> {
+    if state.config.stun.enabled {
+        let socket =
+            std::sync::Arc::new(tokio::net::UdpSocket::bind(state.config.stun.listen).await?);
+        tracing::info!(listen = %cr::describe(socket.local_addr().ok()), "STUN server listening");
+        let _ = state.stun_socket.set(std::sync::Arc::clone(&socket));
+        tokio::spawn(stun::run(state.clone(), socket));
+    }
+    Ok(())
+}
+
 /// Starts background workers on this node (all nodes may run them; leases pick one).
 pub fn spawn_workers(state: &AppState) {
     if !state.config.workers {
         return;
     }
+    tokio::spawn(cr::worker(state.clone()));
     tokio::spawn(ferroacs_jobs::run(
         state.pool.clone(),
         state.node_id.clone(),

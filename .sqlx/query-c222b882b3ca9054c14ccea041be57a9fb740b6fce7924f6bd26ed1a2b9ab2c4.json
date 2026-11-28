@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET provisioning_mode = $2, discover_requested = discover_requested OR $3, updated_at = now()\n         WHERE device_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c222b882b3ca9054c14ccea041be57a9fb740b6fce7924f6bd26ed1a2b9ab2c4"
+}

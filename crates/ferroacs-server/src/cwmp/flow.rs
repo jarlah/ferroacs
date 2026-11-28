@@ -230,10 +230,10 @@ async fn populate_schema(state: &AppState, p: &mut Prepared) -> anyhow::Result<(
         .map(|(path, e)| ParamDef {
             path: path.clone(),
             ty: e.t,
-            flags: if e.w == Some(true) {
-                ParamFlags::READ_WRITE
-            } else {
-                ParamFlags::READ_ONLY
+            flags: match (e.w == Some(true), is_hidden(path.name())) {
+                (true, true) => "RWC".parse().unwrap_or(ParamFlags::READ_WRITE),
+                (true, false) => ParamFlags::READ_WRITE,
+                (false, _) => ParamFlags::READ_ONLY,
             },
             constraint: None,
         })
@@ -241,6 +241,14 @@ async fn populate_schema(state: &AppState, p: &mut Prepared) -> anyhow::Result<(
     unit_types::upsert_params(&state.pool, p.bundle.unit_type_id, &defs).await?;
     tracing::info!(unit_type = %p.bundle.unit_type_id, params = defs.len(), "unit type schema discovered");
     Ok(())
+}
+
+/// TR-106 "hidden" parameters (passwords, keys) read back as an empty string, so they must be
+/// confidential (C) or every verification would re-send them.
+fn is_hidden(name: &str) -> bool {
+    ["Password", "Passphrase", "PreSharedKey", "Secret", "WEPKey"]
+        .iter()
+        .any(|k| name.contains(k))
 }
 
 async fn run_decision(

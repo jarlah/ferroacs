@@ -90,6 +90,7 @@ pub struct Cpe {
     next_id: u64,
     nc: u32,
     challenge: Option<String>,
+    cr_creds: Option<crate::cr::SharedCreds>,
 }
 
 fn p(s: &str) -> anyhow::Result<ParameterPath> {
@@ -239,6 +240,7 @@ impl Cpe {
             next_id: 1,
             nc: 0,
             challenge: None,
+            cr_creds: None,
         })
     }
 
@@ -249,6 +251,39 @@ impl Cpe {
         if booted {
             self.pending = Pending::default();
         }
+    }
+
+    /// Points the CPE's connection-request addresses at a listener and keeps the listener's
+    /// credentials in sync with the data model after every session.
+    pub fn attach(&mut self, l: &crate::cr::CrListener) {
+        self.set(
+            "Device.ManagementServer.ConnectionRequestURL",
+            &format!("http://{}/cr", l.http_addr),
+        );
+        self.set(
+            "Device.ManagementServer.UDPConnectionRequestAddress",
+            &l.udp_addr.to_string(),
+        );
+        self.cr_creds = Some(std::sync::Arc::clone(&l.creds));
+        self.sync_creds();
+    }
+
+    fn sync_creds(&self) {
+        if let Some(c) = &self.cr_creds {
+            let u = self
+                .value("Device.ManagementServer.ConnectionRequestUsername")
+                .unwrap_or("")
+                .to_owned();
+            let p = self
+                .value("Device.ManagementServer.ConnectionRequestPassword")
+                .unwrap_or("")
+                .to_owned();
+            *c.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (u, p);
+        }
+    }
+
+    pub fn set_value(&mut self, path: &str, v: &str) {
+        self.set(path, v);
     }
 
     pub fn value(&self, path: &str) -> Option<&str> {
@@ -503,6 +538,7 @@ impl Cpe {
                 .await?;
         }
         stats.duration = start.elapsed();
+        self.sync_creds();
         Ok(stats)
     }
 
