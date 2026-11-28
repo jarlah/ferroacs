@@ -1,0 +1,23 @@
+{
+  "version": "V1_2",
+  "header": {
+    "id": "FREEACS-0",
+    "hold_requests": false
+  },
+  "body": {
+    "GetParameterValuesResponse": {
+      "values": [
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
+          "value": "v1.1.91",
+          "ty": "string"
+        },
+        {
+          "path": "InternetGatewayDevice.ManagementServer.PeriodicInformInterval",
+          "value": "360",
+          "ty": "unsignedInt"
+        }
+      ]
+    }
+  }
+}

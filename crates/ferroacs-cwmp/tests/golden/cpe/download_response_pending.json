@@ -1,0 +1,14 @@
+{
+  "version": "V1_0",
+  "header": {
+    "id": "ferroacs-2",
+    "hold_requests": false
+  },
+  "body": {
+    "DownloadResponse": {
+      "status": 1,
+      "start_time": "1970-01-01T00:18:23Z",
+      "complete_time": ""
+    }
+  }
+}

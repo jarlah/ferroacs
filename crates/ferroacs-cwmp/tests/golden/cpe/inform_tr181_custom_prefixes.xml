@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:enc="http://schemas.xmlsoap.org/soap/encoding/" xmlns:x="http://www.w3.org/2001/XMLSchema" xmlns:i="http://www.w3.org/2001/XMLSchema-instance" xmlns:ns1="urn:dslforum-org:cwmp-1-4">
+  <s:Header><ns1:ID s:mustUnderstand="1">a1&amp;b2</ns1:ID></s:Header>
+  <s:Body>
+    <ns1:Inform>
+      <DeviceId><Manufacturer>Acme &lt;Labs&gt;</Manufacturer><OUI>00d09e</OUI><ProductClass></ProductClass><SerialNumber>SN-42%20x</SerialNumber></DeviceId>
+      <Event enc:arrayType="ns1:EventStruct[3]">
+        <EventStruct><EventCode>1 BOOT</EventCode><CommandKey></CommandKey></EventStruct>
+        <EventStruct><EventCode>M Reboot</EventCode><CommandKey>j3r1</CommandKey></EventStruct>
+        <EventStruct><EventCode>X 00D09E Custom</EventCode><CommandKey/></EventStruct>
+      </Event>
+      <MaxEnvelopes>1</MaxEnvelopes><CurrentTime>2026-11-30T10:00:00+01:00</CurrentTime><RetryCount>0</RetryCount>
+      <ParameterList enc:arrayType="ns1:ParameterValueStruct[4]">
+        <ParameterValueStruct><Name>Device.DeviceInfo.SoftwareVersion</Name><Value i:type="x:string">2.0</Value></ParameterValueStruct>
+        <ParameterValueStruct><Name>Device.ManagementServer.ParameterKey</Name><Value i:type="x:string">abc</Value></ParameterValueStruct>
+        <ParameterValueStruct><Name>Device.ManagementServer.ConnectionRequestURL</Name><Value i:type="x:string">http://10.0.0.2:7547/cr?x=1&amp;y=2</Value></ParameterValueStruct>
+        <ParameterValueStruct><Name>Device.Bad Name</Name><Value>dropped</Value></ParameterValueStruct>
+      </ParameterList>
+    </ns1:Inform>
+  </s:Body>
+</s:Envelope>

@@ -1,0 +1,18 @@
+{
+  "version": "V1_0",
+  "header": {
+    "id": "TEST_CLIENT_TRANSFER_COMPLETE",
+    "hold_requests": true
+  },
+  "body": {
+    "TransferComplete": {
+      "command_key": "Download_To_CPE_",
+      "fault": {
+        "code": 0,
+        "string": "No Fault"
+      },
+      "start_time": "1970-01-01T00:18:23Z",
+      "complete_time": "1970-01-01T00:18:24Z"
+    }
+  }
+}

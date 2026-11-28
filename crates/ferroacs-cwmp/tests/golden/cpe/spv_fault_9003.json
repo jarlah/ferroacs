@@ -1,0 +1,25 @@
+{
+  "version": "V1_2",
+  "header": {
+    "id": "ferroacs-1",
+    "hold_requests": false
+  },
+  "body": {
+    "Fault": {
+      "code": 9003,
+      "string": "Invalid arguments",
+      "spv_faults": [
+        {
+          "name": "Device.WiFi.SSID.1.SSID",
+          "code": 9007,
+          "string": "Invalid parameter value"
+        },
+        {
+          "name": "Device.Foo",
+          "code": 9005,
+          "string": "Invalid parameter name"
+        }
+      ]
+    }
+  }
+}

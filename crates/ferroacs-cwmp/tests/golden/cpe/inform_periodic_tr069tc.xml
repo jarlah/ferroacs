@@ -1,0 +1,42 @@
+<soapenv:Envelope soapenv:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/" xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:soap="http://schemas.xmlsoap.org/soap/encoding/" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:cwmp="urn:dslforum-org:cwmp-1-0">
+<soapenv:Header>
+<cwmp:ID soapenv:mustUnderstand="1">TEST_CLIENT_INFORM</cwmp:ID>
+<cwmp:HoldRequests soapenv:mustUnderstand="0">0</cwmp:HoldRequests>
+</soapenv:Header>
+<soapenv:Body>
+<cwmp:Inform>
+<DeviceId>
+<Manufacturer>OWERA</Manufacturer>
+<OUI>000000</OUI>
+<ProductClass>NPA201E</ProductClass>
+<SerialNumber>000000000001</SerialNumber>
+</DeviceId>
+<Event soap:arrayType="cwmp:EventStruct[1]">
+<EventStruct>
+<EventCode>
+2 PERIODIC
+</EventCode>
+<CommandKey></CommandKey>
+</EventStruct>
+</Event>
+<MaxEnvelopes>2</MaxEnvelopes>
+<CurrentTime>1970-01-01T00:18:23Z</CurrentTime>
+<RetryCount>17</RetryCount>
+<ParameterList soap:arrayType="cwmp:ParameterValueStruct[4]">
+<ParameterValueStruct>
+<Name>InternetGatewayDevice.DeviceInfo.SoftwareVersion</Name>
+</ParameterValueStruct>
+<ParameterValueStruct>
+<Name>InternetGatewayDevice.DeviceInfo.VendorConfigFile.1.Name</Name>
+<Value xsi:type="xsd:string">Owera DHCP client</Value>
+</ParameterValueStruct>
+<ParameterValueStruct>
+<Name>InternetGatewayDevice.ManagementServer.ConnectionRequestURL</Name>
+</ParameterValueStruct>
+<ParameterValueStruct>
+<Name>InternetGatewayDevice.ManagementServer.ParameterKey</Name>
+</ParameterValueStruct>
+</ParameterList>
+</cwmp:Inform>
+</soapenv:Body>
+</soapenv:Envelope>

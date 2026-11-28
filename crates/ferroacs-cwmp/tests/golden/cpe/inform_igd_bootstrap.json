@@ -1,0 +1,59 @@
+{
+  "version": "V1_2",
+  "header": {
+    "id": "1",
+    "hold_requests": false
+  },
+  "body": {
+    "Inform": {
+      "device_id": {
+        "manufacturer": "FakeManufacturer",
+        "oui": "000000",
+        "product_class": "FakeProductClass",
+        "serial_number": "FakeSerialNumber"
+      },
+      "events": [
+        {
+          "code": "Bootstrap",
+          "command_key": null
+        },
+        {
+          "code": "Boot",
+          "command_key": null
+        },
+        {
+          "code": "ValueChange",
+          "command_key": null
+        }
+      ],
+      "max_envelopes": 1,
+      "current_time": "1970-01-02T00:08:34",
+      "retry_count": 0,
+      "parameters": [
+        {
+          "path": "InternetGatewayDevice.DeviceSummary",
+          "value": "InternetGatewayDevice:1.0[](Baseline:1, EthernetLAN:4,GE:4,WiFi:1,\n                        PONWAN:1, Voip:0, Time:1, IPPing:1)\n                    ",
+          "ty": "string"
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.SpecVersion",
+          "value": "1.0",
+          "ty": "string"
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.HardwareVersion",
+          "value": "V5.2",
+          "ty": "string"
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
+          "value": "V5.2.10P4T26",
+          "ty": "string"
+        }
+      ]
+    }
+  },
+  "warnings": [
+    "invalid command key: longer than 32 characters (value: \"TR069_FakeManufacturer_HOMEGATEWAY\")"
+  ]
+}

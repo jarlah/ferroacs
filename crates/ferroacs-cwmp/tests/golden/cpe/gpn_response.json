@@ -1,0 +1,85 @@
+{
+  "version": "V1_0",
+  "header": {
+    "id": "FREEACS-0",
+    "hold_requests": false
+  },
+  "body": {
+    "GetParameterNamesResponse": {
+      "params": [
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.Manufacturer",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.ManufacturerOUI",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.ModelName",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.Description",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.ProductClass",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.SerialNumber",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.HardwareVersion",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.ModemFirmwareVersion",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.AdditionalHardwareVersion",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.SpecVersion",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.ProvisioningCode",
+          "writable": true
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.UpTime",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.X_000E50_Country",
+          "writable": true
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.X_000E50_SIMLocked",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.VendorConfigFileNumberOfEntries",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.VendorConfigFile.",
+          "writable": false
+        },
+        {
+          "path": "InternetGatewayDevice.ManagementServer.PeriodicInformInterval",
+          "writable": true
+        }
+      ]
+    }
+  }
+}

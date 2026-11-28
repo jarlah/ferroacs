@@ -1,0 +1,48 @@
+{
+  "version": "V1_0",
+  "header": {
+    "id": "TEST_CLIENT_INFORM",
+    "hold_requests": false
+  },
+  "body": {
+    "Inform": {
+      "device_id": {
+        "manufacturer": "OWERA",
+        "oui": "000000",
+        "product_class": "NPA201E",
+        "serial_number": "000000000001"
+      },
+      "events": [
+        {
+          "code": "Periodic",
+          "command_key": null
+        }
+      ],
+      "max_envelopes": 2,
+      "current_time": "1970-01-01T00:18:23Z",
+      "retry_count": 17,
+      "parameters": [
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
+          "value": "",
+          "ty": "string"
+        },
+        {
+          "path": "InternetGatewayDevice.DeviceInfo.VendorConfigFile.1.Name",
+          "value": "Owera DHCP client",
+          "ty": "string"
+        },
+        {
+          "path": "InternetGatewayDevice.ManagementServer.ConnectionRequestURL",
+          "value": "",
+          "ty": "string"
+        },
+        {
+          "path": "InternetGatewayDevice.ManagementServer.ParameterKey",
+          "value": "",
+          "ty": "string"
+        }
+      ]
+    }
+  }
+}

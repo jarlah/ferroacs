@@ -1,0 +1,12 @@
+{
+  "version": "V1_2",
+  "header": {
+    "id": "FREEACS-0",
+    "hold_requests": false
+  },
+  "body": {
+    "SetParameterValuesResponse": {
+      "status": 0
+    }
+  }
+}

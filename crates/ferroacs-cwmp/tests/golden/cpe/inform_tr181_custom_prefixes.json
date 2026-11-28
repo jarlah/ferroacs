@@ -1,0 +1,56 @@
+{
+  "version": "V1_4",
+  "header": {
+    "id": "a1&b2",
+    "hold_requests": false
+  },
+  "body": {
+    "Inform": {
+      "device_id": {
+        "manufacturer": "Acme <Labs>",
+        "oui": "00D09E",
+        "product_class": null,
+        "serial_number": "SN-42%20x"
+      },
+      "events": [
+        {
+          "code": "Boot",
+          "command_key": null
+        },
+        {
+          "code": "MReboot",
+          "command_key": "j3r1"
+        },
+        {
+          "code": {
+            "Other": "X 00D09E Custom"
+          },
+          "command_key": null
+        }
+      ],
+      "max_envelopes": 1,
+      "current_time": "2026-11-30T10:00:00+01:00",
+      "retry_count": 0,
+      "parameters": [
+        {
+          "path": "Device.DeviceInfo.SoftwareVersion",
+          "value": "2.0",
+          "ty": "string"
+        },
+        {
+          "path": "Device.ManagementServer.ParameterKey",
+          "value": "abc",
+          "ty": "string"
+        },
+        {
+          "path": "Device.ManagementServer.ConnectionRequestURL",
+          "value": "http://10.0.0.2:7547/cr?x=1&y=2",
+          "ty": "string"
+        }
+      ]
+    }
+  },
+  "warnings": [
+    "invalid parameter path: invalid segment (value: \"Device.Bad Name\")"
+  ]
+}
