@@ -638,6 +638,8 @@ table.table {
     var(--bg);
   .card { width: min(400px, 100%); }
   .brand { justify-content: center; padding: var(--space-5) 0 0; height: auto; }
+  a.btn { justify-content: center; text-decoration: none; }
+  p.error { color: var(--danger); font-size: var(--text-sm); margin: 0; }
 }
 .muted { color: var(--text-3); }
 .small { font-size: var(--text-sm); }

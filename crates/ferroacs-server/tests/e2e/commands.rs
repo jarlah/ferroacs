@@ -49,7 +49,7 @@ async fn enqueue_api(
 ) -> i64 {
     let resp = http
         .post(format!("{base}/api/v1/devices/{device_id}/commands"))
-        .basic_auth(user, Some(pass))
+        .bearer_auth(common::login_token(base, user, pass).await)
         .json(req)
         .send()
         .await
@@ -93,10 +93,8 @@ async fn cwmp_all_commands_e2e(pool: PgPool) {
         "ferroacs",
         "--url",
         &server.base,
-        "--user",
-        &user,
-        "--password",
-        &pass,
+        "--token",
+        &common::login_token(&server.base, &user, &pass).await,
         "--json",
         "device",
         "add-object",
@@ -389,10 +387,8 @@ async fn cwmp_all_commands_e2e(pool: PgPool) {
         "ferroacs",
         "--url",
         &server.base,
-        "--user",
-        &user,
-        "--password",
-        &pass,
+        "--token",
+        &common::login_token(&server.base, &user, &pass).await,
         "--json",
         "device",
         "commands",

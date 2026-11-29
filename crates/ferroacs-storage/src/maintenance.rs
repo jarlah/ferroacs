@@ -108,8 +108,8 @@ pub async fn delete_old_jobs(pool: &PgPool, retention_days: u32) -> StorageResul
     .rows_affected())
 }
 
-/// Deletes expired UI sessions, pending OIDC logins and seen logout token ids. Returns rows
-/// deleted.
+/// Deletes expired UI sessions and password logins, pending OIDC logins and seen logout token
+/// ids. Expired personal API tokens stay listed. Returns rows deleted.
 pub async fn delete_expired_auth_rows(pool: &PgPool) -> StorageResult<u64> {
     let sessions = sqlx::query!("DELETE FROM ui_sessions WHERE expires_at <= now()")
         .execute(pool)
@@ -123,7 +123,12 @@ pub async fn delete_expired_auth_rows(pool: &PgPool) -> StorageResult<u64> {
         .execute(pool)
         .await?
         .rows_affected();
-    Ok(sessions + states + jtis)
+    let logins =
+        sqlx::query!("DELETE FROM api_tokens WHERE password_login AND expires_at <= now()")
+            .execute(pool)
+            .await?
+            .rows_affected();
+    Ok(sessions + logins + states + jtis)
 }
 
 /// Vacuums the high-churn session tables (seconds apart, faster than autovacuum's naptime).

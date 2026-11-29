@@ -1,13 +1,19 @@
 //! Serves the Leptos UI: SSR routes, server functions (`/ui-fn/*`) and the compiled site
 //! (`/pkg/*`, assets) from `ui_site_root` (built by `cargo leptos build`).
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
 use axum::Router;
 use ferroacs_ui::app::{App, shell};
+use ferroacs_ui::server::LoginProvider;
 use leptos::config::LeptosOptions;
 use leptos_axum::{LeptosRoutes, generate_route_list};
 use tower_http_lite::serve_site;
 
 use crate::app::AppState;
+use crate::oidc::Providers;
 
 pub fn mount(r: Router<AppState>, state: &AppState) -> Router<AppState> {
     let opts: LeptosOptions = state.leptos.clone();
@@ -24,6 +30,13 @@ pub fn mount(r: Router<AppState>, state: &AppState) -> Router<AppState> {
             .map(crate::oidc::OidcConfig::provider_infos)
             .unwrap_or_default()
             .into(),
+        oidc: state.oidc.as_ref().map(|providers| {
+            let oidc: Arc<dyn ferroacs_ui::server::Oidc> = Arc::new(UiOidc {
+                providers: Arc::clone(providers),
+                public_url: state.config.oidc_public_url().to_owned(),
+            });
+            oidc
+        }),
     };
     let page_ctx = ctx.clone();
     r.leptos_routes_with_context(
@@ -46,6 +59,37 @@ pub fn mount(r: Router<AppState>, state: &AppState) -> Router<AppState> {
         }),
     )
     .fallback(serve_site(opts.site_root.to_string()))
+}
+
+/// What the UI asks of the OIDC providers.
+struct UiOidc {
+    providers: Arc<Providers>,
+    public_url: String,
+}
+
+impl ferroacs_ui::server::Oidc for UiOidc {
+    fn login_providers(&self) -> Vec<LoginProvider> {
+        self.providers
+            .iter()
+            .filter(|p| p.config.ui.is_some())
+            .map(|p| LoginProvider {
+                id: p.id.to_string(),
+                display_name: p.config.display_name.clone(),
+                available: p.cache.status().up,
+            })
+            .collect()
+    }
+
+    fn logout_url(
+        &self,
+        issuer: String,
+        id_token: String,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> {
+        let (providers, public_url) = (Arc::clone(&self.providers), self.public_url.clone());
+        Box::pin(async move {
+            crate::oidc::login::logout_url(&providers, &issuer, &id_token, &public_url).await
+        })
+    }
 }
 
 mod tower_http_lite {

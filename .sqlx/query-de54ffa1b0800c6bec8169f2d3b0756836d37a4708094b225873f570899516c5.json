@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM ui_sessions WHERE id_hash = $1",
+  "query": "DELETE FROM api_tokens WHERE token_hash = $1 AND password_login",
   "describe": {
     "columns": [],
     "parameters": {
@@ -10,5 +10,5 @@
     },
     "nullable": []
   },
-  "hash": "1edf69b26d0d7522a1bdbd04fce3670a602ab714c311e5b6b9491138ea802407"
+  "hash": "de54ffa1b0800c6bec8169f2d3b0756836d37a4708094b225873f570899516c5"
 }

@@ -1,0 +1,160 @@
+{
+  "realm": "ferroacs",
+  "enabled": true,
+  "sslRequired": "none",
+  "groups": [
+    {
+      "name": "ferroacs-admins"
+    },
+    {
+      "name": "ferroacs-operators"
+    },
+    {
+      "name": "ferroacs-readers"
+    }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "enabled": true,
+      "email": "alice@example.com",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Admin",
+      "groups": [
+        "/ferroacs-admins"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "alice",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "oscar",
+      "enabled": true,
+      "email": "oscar@example.com",
+      "emailVerified": true,
+      "firstName": "Oscar",
+      "lastName": "Operator",
+      "groups": [
+        "/ferroacs-operators"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "oscar",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "rita",
+      "enabled": true,
+      "email": "rita@example.com",
+      "emailVerified": true,
+      "firstName": "Rita",
+      "lastName": "Reader",
+      "groups": [
+        "/ferroacs-readers"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "rita",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "nora",
+      "enabled": true,
+      "email": "nora@example.com",
+      "emailVerified": true,
+      "firstName": "Nora",
+      "lastName": "Norole",
+      "groups": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "nora",
+          "temporary": false
+        }
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "ferroacs-ui",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "ferroacs-ui-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://localhost:8080/auth/oidc/staff/callback",
+        "http://127.0.0.1:8081/auth/oidc/staff/callback"
+      ],
+      "attributes": {
+        "post.logout.redirect.uris": "http://localhost:8080/login##http://127.0.0.1:8081/login",
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "ferroacs-cli",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://127.0.0.1/*"
+      ],
+      "attributes": {
+        "oauth2.device.authorization.grant.enabled": "true",
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "ferroacs-api audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "ferroacs-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ]
+}

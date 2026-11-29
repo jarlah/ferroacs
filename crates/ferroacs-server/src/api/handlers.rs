@@ -54,6 +54,32 @@ struct Status {
     role: Role,
     devices: i64,
     cr_queue: i64,
+    /// As this node sees them; left out without `[oidc]`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    oidc_providers: Vec<ProviderStatus>,
+}
+
+#[derive(Serialize)]
+struct ProviderStatus {
+    id: ProviderId,
+    /// `up` or `unavailable`.
+    status: &'static str,
+    last_error: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    last_jwks_refresh: Option<time::OffsetDateTime>,
+}
+
+fn provider_statuses(st: &AppState) -> Vec<ProviderStatus> {
+    st.oidc
+        .iter()
+        .flat_map(|providers| providers.status())
+        .map(|(id, s)| ProviderStatus {
+            id: id.clone(),
+            status: if s.up { "up" } else { "unavailable" },
+            last_error: s.last_error,
+            last_jwks_refresh: s.last_jwks_refresh,
+        })
+        .collect()
 }
 
 async fn status(State(st): S, auth: Auth) -> ApiResult<Status> {
@@ -64,6 +90,7 @@ async fn status(State(st): S, auth: Auth) -> ApiResult<Status> {
         role: auth.user.role,
         devices: devices::count(&st.pool, None, &GroupFilter::all()).await?,
         cr_queue: ferroacs_storage::cr_queue::pending(&st.pool).await?,
+        oidc_providers: provider_statuses(&st),
     }))
 }
 
@@ -1181,11 +1208,22 @@ async fn user_list(State(st): S, auth: Auth) -> ApiResult<Vec<ListedUser>> {
     ))
 }
 
+/// With OIDC on nobody has a password to set. An empty one counts as none.
+fn refuse_password(st: &AppState, password: Option<&str>) -> Result<(), ApiError> {
+    if st.config.oidc.is_some() && password.is_some_and(|p| !p.is_empty()) {
+        return Err(ApiError::bad("passwords are disabled; use OIDC"));
+    }
+    Ok(())
+}
+
 async fn user_create(State(st): S, auth: Auth, Json(u): Json<UserInput>) -> ApiResult<Value> {
     auth.require_admin()?;
+    refuse_password(&st, u.password.as_deref())?;
     let identity = u.oidc.map(|i| identity(&st, i)).transpose()?;
-    // A password is optional only for a user who is linked to an IdP identity.
+    // With OIDC there are no passwords, and a user can be linked later. Without it, a
+    // password is optional only for a user who is linked to an IdP identity.
     let hash = match u.password {
+        _ if st.config.oidc.is_some() => None,
         Some(p) => Some(new_password_hash(&p)?),
         None if identity.is_some() => None,
         None => {
@@ -1218,6 +1256,7 @@ async fn user_update(
             "link an existing user with PUT /api/v1/users/{id}/oidc-identity",
         ));
     }
+    refuse_password(&st, u.password.as_deref())?;
     // An empty password, like a missing one, keeps the current one.
     let hash = u
         .password
@@ -1308,18 +1347,30 @@ struct TokenInput {
 }
 
 /// Creates an API token for the caller; the secret is returned once.
+///
+/// With OIDC, a token does not learn of its owner's removal at the IdP, so it must expire
+/// within `api_token_max_days`, and one made with a token expires no later than that token.
 async fn token_create(State(st): S, auth: Auth, Json(t): Json<TokenInput>) -> ApiResult<Value> {
-    if t.days
-        .is_some_and(|d| !(1..=i64::from(MAX_TOKEN_DAYS)).contains(&d))
-    {
-        return Err(ApiError::bad(format!(
-            "days must be between 1 and {MAX_TOKEN_DAYS}"
-        )));
+    let max = st
+        .config
+        .oidc
+        .as_ref()
+        .map_or(MAX_TOKEN_DAYS, |o| o.api_token_max_days);
+    let allowed = |d: i64| (1..=i64::from(max)).contains(&d);
+    let missing = st.config.oidc.is_some() && t.days.is_none();
+    if missing || t.days.is_some_and(|d| !allowed(d)) {
+        return Err(ApiError::bad(format!("days must be between 1 and {max}")));
     }
     let secret = super::new_token_secret();
-    let expires = t
+    let mut expires = t
         .days
         .map(|d| time::OffsetDateTime::now_utc() + time::Duration::days(d));
+    if st.config.oidc.is_some()
+        && let Authority::ApiToken { hash } = &auth.authority
+        && let Some(parent) = users::token_expiry(&st.pool, hash).await?
+    {
+        expires = expires.map(|e| e.min(parent));
+    }
     let id = users::create_token(
         &st.pool,
         auth.user.id,
@@ -1347,41 +1398,38 @@ struct LoginInput {
     password: String,
 }
 
-/// UI login: sets the session cookie (U-04).
-async fn login(State(st): S, Json(l): Json<LoginInput>) -> Result<Response, ApiError> {
-    let Some((user, hash)) = users::by_username(&st.pool, &l.username).await? else {
+/// How long a password login lasts, as a UI session or as a token.
+const LOGIN_TTL: time::Duration = time::Duration::hours(12);
+
+/// The user whose password this is. With OIDC on there are no password logins.
+async fn password_user(st: &AppState, l: &LoginInput) -> Result<users::User, ApiError> {
+    if st.config.oidc.is_some() {
         return Err(ApiError(
-            StatusCode::UNAUTHORIZED,
-            "invalid credentials".into(),
-        ));
-    };
-    if !super::verify_password(&l.password, hash.as_deref()) {
-        return Err(ApiError(
-            StatusCode::UNAUTHORIZED,
-            "invalid credentials".into(),
+            StatusCode::FORBIDDEN,
+            "password login is disabled; use OIDC".into(),
         ));
     }
-    let secret = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    users::create_session(
-        &st.pool,
-        user.id,
+    let invalid = || ApiError(StatusCode::UNAUTHORIZED, "invalid credentials".into());
+    let (user, hash) = users::by_username(&st.pool, &l.username)
+        .await?
+        .ok_or_else(invalid)?;
+    if !super::verify_password(&l.password, hash.as_deref()) {
+        return Err(invalid());
+    }
+    Ok(user)
+}
+
+/// UI login: sets the session cookie (U-04).
+async fn login(State(st): S, Json(l): Json<LoginInput>) -> Result<Response, ApiError> {
+    let user = password_user(&st, &l).await?;
+    let secret = super::new_session_secret();
+    users::create_session(&st.pool, user.id, &secret, LOGIN_TTL, &Authority::Standing).await?;
+    let cookie = super::set_cookie(
+        super::UI_COOKIE,
         &secret,
-        time::Duration::hours(12),
-        &Authority::Standing,
-    )
-    .await?;
-    let secure = if st.config.secure_cookies() {
-        "; Secure"
-    } else {
-        ""
-    };
-    let cookie = format!(
-        "{}={secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200{secure}",
-        super::UI_COOKIE
+        "/",
+        LOGIN_TTL.whole_seconds(),
+        st.config.secure_cookies(),
     );
     Ok((
         [(header::SET_COOKIE, cookie)],
@@ -1390,30 +1438,37 @@ async fn login(State(st): S, Json(l): Json<LoginInput>) -> Result<Response, ApiE
         .into_response())
 }
 
-/// Ends the UI session.
+#[derive(Serialize)]
+struct LoginToken {
+    user: users::User,
+    token: String,
+    #[serde(with = "time::serde::rfc3339")]
+    expires_at: time::OffsetDateTime,
+}
+
+/// Login for the CLI and other API clients: the password is sent once, for a token that
+/// expires.
+async fn login_token(State(st): S, Json(l): Json<LoginInput>) -> ApiResult<LoginToken> {
+    let user = password_user(&st, &l).await?;
+    let token = super::new_token_secret();
+    let expires_at = time::OffsetDateTime::now_utc() + LOGIN_TTL;
+    users::create_login_token(&st.pool, user.id, &token, expires_at).await?;
+    Ok(Json(LoginToken {
+        user,
+        token,
+        expires_at,
+    }))
+}
+
+/// Ends the UI session, or the password login behind a bearer token.
 async fn logout(State(st): S, headers: axum::http::HeaderMap) -> Result<Response, ApiError> {
-    let secret = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .find_map(|kv| {
-            kv.trim()
-                .strip_prefix(&format!("{}=", super::UI_COOKIE))
-                .map(str::to_owned)
-        });
-    if let Some(s) = secret {
+    if let Some(token) = super::bearer(&headers) {
+        users::delete_login_token(&st.pool, token).await?;
+    }
+    if let Some(s) = super::cookie_value(&headers, super::UI_COOKIE) {
         users::delete_session(&st.pool, &s).await?;
     }
-    let secure = if st.config.secure_cookies() {
-        "; Secure"
-    } else {
-        ""
-    };
-    let cookie = format!(
-        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}",
-        super::UI_COOKIE
-    );
+    let cookie = super::set_cookie(super::UI_COOKIE, "", "/", 0, st.config.secure_cookies());
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
 }
 
@@ -1425,6 +1480,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/status", get(status))
         .route("/login", post(login))
+        .route("/login/token", post(login_token))
         .route("/logout", post(logout))
         .route("/whoami", get(whoami))
         .route("/unit-types", get(ut_list).post(ut_create))

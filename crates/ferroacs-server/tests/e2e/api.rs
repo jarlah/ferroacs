@@ -2,7 +2,7 @@
 use crate::common;
 
 use ferroacs_model::ids::Username;
-use ferroacs_storage::users::{self, Role};
+use ferroacs_storage::users::{self, Authority, Role};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -23,15 +23,15 @@ async fn api_crud_auth_and_scopes(pool: PgPool) {
     .unwrap();
     let c = reqwest::Client::new();
 
-    // Unauthenticated → 401 with a Basic challenge.
+    // Unauthenticated → 401 asking for a token, although Basic is accepted below.
     let r = c.get(format!("{api}/status")).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
-    assert!(r.headers().get("www-authenticate").is_some());
+    assert_eq!(r.headers()["www-authenticate"], "Bearer realm=\"ferroacs\"");
 
-    // Basic auth, then a token.
+    // A password login, then a personal token.
     let tok: Value = c
         .post(format!("{api}/tokens"))
-        .basic_auth("admin", Some("admin-pass"))
+        .bearer_auth(common::login_token(&server.base, "admin", "admin-pass").await)
         .json(&json!({"name": "ci"}))
         .send()
         .await
@@ -174,7 +174,7 @@ async fn api_crud_auth_and_scopes(pool: PgPool) {
     let ro = ro["id"].as_i64().unwrap();
     let uts: Value = c
         .get(format!("{api}/unit-types"))
-        .basic_auth("viewer", Some("viewer-pass"))
+        .bearer_auth(common::login_token(&server.base, "viewer", "viewer-pass").await)
         .send()
         .await
         .unwrap()
@@ -190,14 +190,14 @@ async fn api_crud_auth_and_scopes(pool: PgPool) {
         .unwrap();
     let r = c
         .get(format!("{api}/devices/{dev}"))
-        .basic_auth("viewer", Some("viewer-pass"))
+        .bearer_auth(common::login_token(&server.base, "viewer", "viewer-pass").await)
         .send()
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     let r = c
         .delete(format!("{api}/devices/{dev}"))
-        .basic_auth("viewer", Some("viewer-pass"))
+        .bearer_auth(common::login_token(&server.base, "viewer", "viewer-pass").await)
         .send()
         .await
         .unwrap();
@@ -247,4 +247,109 @@ async fn api_crud_auth_and_scopes(pool: PgPool) {
         .unwrap();
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     let _ = cfg;
+}
+
+/// A password is only good for logging in: `Authorization: Basic` is refused, and the token
+/// that logging in returns expires, ends at logout and is swept afterwards.
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn password_login_returns_an_expiring_token(pool: PgPool) {
+    let server = common::start(pool.clone(), common::config()).await;
+    let api = format!("{}/api/v1", server.base);
+    let hash = ferroacs_server::api::hash_password("admin-pass").unwrap();
+    let admin = users::create(
+        &pool,
+        &Username::try_from("admin").unwrap(),
+        "Admin",
+        &hash,
+        Role::Admin,
+    )
+    .await
+    .unwrap();
+    let c = reqwest::Client::new();
+
+    let r = c
+        .get(format!("{api}/whoami"))
+        .basic_auth("admin", Some("admin-pass"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(r.headers()["www-authenticate"], "Bearer realm=\"ferroacs\"");
+
+    for (username, password) in [("admin", "wrong"), ("ghost", "admin-pass")] {
+        let r = c
+            .post(format!("{api}/login/token"))
+            .json(&json!({"username": username, "password": password}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{username}");
+    }
+    let r = c
+        .post(format!("{api}/login/token"))
+        .json(&json!({"username": "admin", "password": "admin-pass"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(r.headers().get("set-cookie").is_none());
+    let login: Value = r.json().await.unwrap();
+    assert_eq!(login["user"]["username"], "admin");
+    assert!(login["expires_at"].is_string(), "{login}");
+    let token = login["token"].as_str().unwrap();
+    let hours: f64 = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM expires_at - now()) / 3600)::float8 FROM api_tokens",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!((hours - 12.0).abs() < 0.01, "{hours}");
+
+    let whoami = async |token: &str| {
+        c.get(format!("{api}/whoami"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    let logout = async |token: &str| {
+        let r = c
+            .post(format!("{api}/logout"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+    };
+    // Logging out ends a password login, and leaves a personal token alone.
+    users::create_token(&pool, admin, "ci", "personal", None, &Authority::Standing)
+        .await
+        .unwrap();
+    assert_eq!(whoami(token).await, StatusCode::OK);
+    logout(token).await;
+    logout("personal").await;
+    assert_eq!(whoami(token).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(whoami("personal").await, StatusCode::OK);
+
+    // Expired logins are swept; expired personal tokens stay listed.
+    let past = time::OffsetDateTime::now_utc() - time::Duration::minutes(1);
+    users::create_login_token(&pool, admin, "old-login", past)
+        .await
+        .unwrap();
+    users::create_token(&pool, admin, "old", "old", Some(past), &Authority::Standing)
+        .await
+        .unwrap();
+    assert_eq!(whoami("old-login").await, StatusCode::UNAUTHORIZED);
+    let report = ferroacs_server::maintenance::run_once(&server.state)
+        .await
+        .unwrap();
+    assert_eq!(report.auth_rows_deleted, 1);
+    let names: Vec<String> = users::tokens(&pool, admin)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    assert_eq!(names, ["ci", "old"]);
 }

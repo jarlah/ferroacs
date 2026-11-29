@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use clap::Subcommand;
-use ferroacs_model::ids::{OidcSubject, ProviderId, UserId, Username};
+use ferroacs_model::ids::{OidcSubject, ProviderId, Username};
 use ferroacs_storage::users::{self, Authority, NewUser, OidcIdentity, Revoked, Role, User};
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -24,8 +24,7 @@ pub enum AdminCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum UserCommand {
-    /// Create a user without a password. Until OIDC login is active, such a user cannot sign
-    /// in to the UI.
+    /// Create a user without a password, who signs in through OIDC (`[oidc]`).
     Create {
         #[arg(long)]
         username: Username,
@@ -165,7 +164,7 @@ async fn user(config: &Config, pool: &PgPool, command: UserCommand) -> anyhow::R
                 .map(|s| identity(config, provider.as_ref(), s))
                 .transpose()?;
             let first_user = users::count(pool).await? == 0;
-            let id = users::insert(
+            users::insert(
                 pool,
                 NewUser {
                     username: &username,
@@ -176,15 +175,8 @@ async fn user(config: &Config, pool: &PgPool, command: UserCommand) -> anyhow::R
                 },
             )
             .await?;
-            let has_admin = users::list(pool)
-                .await?
-                .iter()
-                .any(|u| u.role == Role::Admin);
-            warn_no_password(id, &username, &full_name, role, has_admin);
-            if first_user {
-                tracing::warn!(
-                    "the database now has a user, so FERROACS_ADMIN_PASSWORD will no longer create `admin`"
-                );
+            if config.oidc.is_none() {
+                warn_cannot_sign_in(&username, first_user);
             }
             Ok(format!("created user {username} ({})", role.as_str()))
         }
@@ -218,44 +210,16 @@ async fn user(config: &Config, pool: &PgPool, command: UserCommand) -> anyhow::R
     }
 }
 
-/// Only while OIDC login does not exist yet (design/OIDC.md §11): phase 2 removes this.
-fn warn_no_password(id: UserId, username: &Username, full_name: &str, role: Role, has_admin: bool) {
+/// Without OIDC, a user without a password has no way to sign in.
+fn warn_cannot_sign_in(username: &Username, first_user: bool) {
     tracing::warn!(
-        "{username} has no password and OIDC login is not active yet, so they cannot sign in to the UI. {}",
-        password_advice(id, username, full_name, role, has_admin)
+        "{username} has no password and [oidc] is not configured, so they cannot sign in. Configure [oidc], or set a password with PUT /api/v1/users/{{id}} using an admin's token (`ferroacs-server token create`)."
     );
-}
-
-/// How to give a new user a password through the API, which takes an admin.
-fn password_advice(
-    id: UserId,
-    username: &Username,
-    full_name: &str,
-    role: Role,
-    has_admin: bool,
-) -> String {
-    // Without any admin, the new user has to become one: nobody else can set the password.
-    let (first, admin, role) = if has_admin {
-        (String::new(), "<admin>".to_owned(), role)
-    } else {
-        (
-            format!(
-                "there is no admin yet, so first make one: `ferroacs-server user set-role --username {username} --role admin`. Then "
-            ),
-            username.to_string(),
-            Role::Admin,
-        )
-    };
-    // The update replaces the name and role, so it repeats the ones to keep.
-    let body = serde_json::json!({
-        "username": username,
-        "full_name": full_name,
-        "role": role,
-        "password": "<at least 8 characters>",
-    });
-    format!(
-        "To set a password, {first}get an admin's token (`ferroacs-server token create --username {admin} --expires 1d`) and send {body} to PUT /api/v1/users/{id}."
-    )
+    if first_user {
+        tracing::warn!(
+            "the database now has a user, so FERROACS_ADMIN_PASSWORD will no longer create `admin`"
+        );
+    }
 }
 
 async fn list(config: &Config, pool: &PgPool) -> anyhow::Result<String> {
@@ -316,37 +280,5 @@ mod tests {
         for bad in ["", "d", "1", "0d", "-1d", "1w", "1.5h", "1dd", "1 d", "1æ"] {
             assert!(parse_lifetime(bad).is_err(), "{bad}");
         }
-    }
-
-    fn advice(role: Role, has_admin: bool) -> String {
-        let bob = Username::try_from("bob").expect("username");
-        password_advice(UserId(7), &bob, "Bob B", role, has_admin)
-    }
-
-    #[test]
-    fn password_advice_uses_an_existing_admin() {
-        let advice = advice(Role::Operator, true);
-        assert!(!advice.contains("set-role"), "{advice}");
-        assert!(advice.contains("--username <admin>"), "{advice}");
-        assert!(advice.contains("PUT /api/v1/users/7."), "{advice}");
-        // The body keeps what the update would otherwise replace.
-        for part in [
-            r#""username":"bob""#,
-            r#""full_name":"Bob B""#,
-            r#""role":"operator""#,
-        ] {
-            assert!(advice.contains(part), "{advice}");
-        }
-    }
-
-    #[test]
-    fn password_advice_makes_an_admin_first_when_there_is_none() {
-        let advice = advice(Role::Operator, false);
-        assert!(
-            advice.contains("user set-role --username bob --role admin"),
-            "{advice}"
-        );
-        assert!(advice.contains("token create --username bob "), "{advice}");
-        assert!(advice.contains(r#""role":"admin""#), "{advice}");
     }
 }

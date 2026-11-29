@@ -493,9 +493,13 @@ pub fn Shell(user: User, children: Children) -> impl IntoView {
                     <div class="avatar" title=user.username.to_string()>{initials}</div>
                     <button class="icon-btn" aria-label="Sign out" on:click=move |_| {
                         leptos::task::spawn_local(async move {
-                            let _ = crate::server::logout().await;
+                            // The identity provider ends its own session and comes back to /login.
+                            let idp = crate::server::logout().await.ok().flatten();
+                            let to = idp.unwrap_or_else(|| "/login".to_owned());
                             #[cfg(feature = "hydrate")]
-                            if let Some(w) = web_sys::window() { let _ = w.location().set_href("/login"); }
+                            if let Some(w) = web_sys::window() { let _ = w.location().set_href(&to); }
+                            #[cfg(not(feature = "hydrate"))]
+                            let _ = to;
                         });
                     }><Icon name="logout"/></button>
                 </header>

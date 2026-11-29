@@ -97,6 +97,64 @@ jobs:
       - name: Dependency audit (cargo-deny)
         run: cargo deny check
 
+  e2e-oidc:
+    name: OIDC e2e against Keycloak
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: timescale/timescaledb:latest-pg17
+        env:
+          POSTGRES_USER: ferroacs
+          POSTGRES_PASSWORD: ferroacs
+          POSTGRES_DB: ferroacs
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ferroacs -d ferroacs"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    env:
+      # Queries are checked against the committed .sqlx metadata.
+      SQLX_OFFLINE: "true"
+      FERROACS_E2E_KEYCLOAK_URL: http://localhost:8180
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Start Keycloak
+        run: |
+          docker compose --profile oidc up -d keycloak
+          for realm in ferroacs partners; do
+            curl -fsS -o /dev/null --retry 90 --retry-delay 2 --retry-all-errors \
+              "$FERROACS_E2E_KEYCLOAK_URL/realms/$realm/.well-known/openid-configuration"
+          done
+
+      - name: Run the OIDC tests
+        run: |
+          cargo nextest run -p ferroacs-server --test e2e oidc::
+
+      - name: Keycloak log
+        if: failure()
+        run: docker compose --profile oidc logs keycloak
+
   docker:
     name: Docker build check
     runs-on: ubuntu-latest

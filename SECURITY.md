@@ -33,7 +33,7 @@ Please include as much of the following as you can:
 
 Examples of issues in scope:
 
-- Authentication or authorization bypasses in CWMP (Basic/Digest), REST API (Bearer/Basic/Cookie),
+- Authentication or authorization bypasses in CWMP (Basic/Digest), REST API (Bearer/Cookie),
   Web UI server functions, `/files`, `/uploads`, or `/metrics`
 - Scope/RBAC escalation across unit types or profiles
 - Denial of service via malformed SOAP/XML envelopes, deeply nested XML, oversized uploads, or

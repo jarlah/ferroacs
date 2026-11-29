@@ -44,6 +44,7 @@ time.workspace = true
 toml = { version = "0.9", features = ["preserve_order"] }
 indexmap = { version = "2", features = ["serde"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+form_urlencoded = "1"
 clap = { version = "4", features = ["derive", "env"] }
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
 md-5 = "0.11"

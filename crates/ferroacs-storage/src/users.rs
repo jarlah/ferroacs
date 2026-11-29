@@ -353,14 +353,40 @@ pub async fn create_token(
     expires_at: Option<OffsetDateTime>,
     authority: &Authority,
 ) -> StorageResult<i64> {
+    insert_token(pool, user, name, token, expires_at, authority, false).await
+}
+
+/// Stores the token of a password login, which the caller has verified.
+pub async fn create_login_token(
+    pool: &PgPool,
+    user: UserId,
+    token: &str,
+    expires_at: OffsetDateTime,
+) -> StorageResult<i64> {
+    let authority = Authority::Standing;
+    let name = "password login";
+    insert_token(pool, user, name, token, Some(expires_at), &authority, true).await
+}
+
+async fn insert_token(
+    pool: &PgPool,
+    user: UserId,
+    name: &str,
+    token: &str,
+    expires_at: Option<OffsetDateTime>,
+    authority: &Authority,
+    password_login: bool,
+) -> StorageResult<i64> {
     let mut tx = pool.begin().await?;
     lock_authority(&mut tx, user, authority).await?;
     let id = sqlx::query_scalar!(
-        "INSERT INTO api_tokens (user_id, name, token_hash, expires_at) VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO api_tokens (user_id, name, token_hash, expires_at, password_login)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
         user as UserId,
         name,
         sha256_hex(token),
         expires_at,
+        password_login,
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -368,16 +394,34 @@ pub async fn create_token(
     Ok(id)
 }
 
-/// Resolves a bearer token (and records its use).
-pub async fn user_for_token(pool: &PgPool, token: &str) -> StorageResult<Option<UserId>> {
+/// Resolves a bearer token (and records its use). With `idp_only` (OIDC is on), the token of
+/// a password login does not count.
+pub async fn user_for_token(
+    pool: &PgPool,
+    token: &str,
+    idp_only: bool,
+) -> StorageResult<Option<UserId>> {
     Ok(sqlx::query_scalar!(
         r#"UPDATE api_tokens SET last_used_at = now()
            WHERE token_hash = $1 AND (expires_at IS NULL OR expires_at > now())
+             AND NOT (password_login AND $2)
            RETURNING user_id AS "u: UserId""#,
-        sha256_hex(token)
+        sha256_hex(token),
+        idp_only
     )
     .fetch_optional(pool)
     .await?)
+}
+
+/// Ends a password login. A personal API token is left alone.
+pub async fn delete_login_token(pool: &PgPool, token: &str) -> StorageResult<()> {
+    sqlx::query!(
+        "DELETE FROM api_tokens WHERE token_hash = $1 AND password_login",
+        sha256_hex(token)
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn tokens(pool: &PgPool, user: UserId) -> StorageResult<Vec<Token>> {
@@ -401,6 +445,18 @@ pub async fn delete_token(pool: &PgPool, user: UserId, id: i64) -> StorageResult
     Ok(())
 }
 
+/// What a UI session remembers about the IdP login that created it.
+#[derive(Debug, Clone, Copy)]
+pub struct IdpSession<'a> {
+    pub issuer: &'a str,
+    /// IdP session id (`sid`), for back-channel logout.
+    pub sid: Option<&'a str>,
+    /// Raw `sub` of the ID token.
+    pub subject: &'a str,
+    /// Sent back as `id_token_hint` when logging out at the IdP.
+    pub id_token: &'a str,
+}
+
 /// UI session: the cookie value is random; only its hash is stored. Created only if
 /// `authority` still holds.
 pub async fn create_session(
@@ -410,13 +466,42 @@ pub async fn create_session(
     ttl: time::Duration,
     authority: &Authority,
 ) -> StorageResult<()> {
+    insert_session(pool, user, secret, ttl, authority, None).await
+}
+
+/// A UI session from an IdP login, on the authority of the identity that was verified.
+pub async fn create_idp_session(
+    pool: &PgPool,
+    user: UserId,
+    secret: &str,
+    ttl: time::Duration,
+    identity: &OidcIdentity,
+    idp: IdpSession<'_>,
+) -> StorageResult<()> {
+    let authority = Authority::Identity(identity.clone());
+    insert_session(pool, user, secret, ttl, &authority, Some(idp)).await
+}
+
+async fn insert_session(
+    pool: &PgPool,
+    user: UserId,
+    secret: &str,
+    ttl: time::Duration,
+    authority: &Authority,
+    idp: Option<IdpSession<'_>>,
+) -> StorageResult<()> {
     let mut tx = pool.begin().await?;
     lock_authority(&mut tx, user, authority).await?;
     sqlx::query!(
-        "INSERT INTO ui_sessions (id_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))",
+        "INSERT INTO ui_sessions (id_hash, user_id, expires_at, oidc_issuer, oidc_sid, oidc_subject, id_token)
+         VALUES ($1, $2, now() + make_interval(secs => $3), $4, $5, $6, $7)",
         sha256_hex(secret),
         user as UserId,
         ttl.as_seconds_f64(),
+        idp.map(|i| i.issuer),
+        idp.and_then(|i| i.sid),
+        idp.map(|i| i.subject),
+        idp.map(|i| i.id_token),
     )
     .execute(&mut *tx)
     .await?;
@@ -424,23 +509,63 @@ pub async fn create_session(
     Ok(())
 }
 
-pub async fn user_for_session(pool: &PgPool, secret: &str) -> StorageResult<Option<UserId>> {
+/// The user of an unexpired UI session. With `idp_only` (OIDC is on), a session that did not
+/// come from an IdP login does not count: one made with a password must not outlive the
+/// switch to OIDC.
+pub async fn user_for_session(
+    pool: &PgPool,
+    secret: &str,
+    idp_only: bool,
+) -> StorageResult<Option<UserId>> {
     Ok(sqlx::query_scalar!(
-        r#"SELECT user_id AS "u: UserId" FROM ui_sessions WHERE id_hash = $1 AND expires_at > now()"#,
-        sha256_hex(secret)
+        r#"SELECT user_id AS "u: UserId" FROM ui_sessions
+           WHERE id_hash = $1 AND expires_at > now() AND (oidc_issuer IS NOT NULL OR NOT $2)"#,
+        sha256_hex(secret),
+        idp_only
     )
     .fetch_optional(pool)
     .await?)
 }
 
-pub async fn delete_session(pool: &PgPool, secret: &str) -> StorageResult<()> {
-    sqlx::query!(
-        "DELETE FROM ui_sessions WHERE id_hash = $1",
+/// The IdP session behind a UI session that was ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedIdpSession {
+    pub issuer: String,
+    pub id_token: String,
+}
+
+/// Deletes a UI session. Returns what is needed to end the IdP session too, if it came from
+/// an IdP login.
+pub async fn delete_session(pool: &PgPool, secret: &str) -> StorageResult<Option<EndedIdpSession>> {
+    let row = sqlx::query!(
+        "DELETE FROM ui_sessions WHERE id_hash = $1 RETURNING oidc_issuer, id_token",
         sha256_hex(secret)
     )
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
-    Ok(())
+    Ok(row
+        .and_then(|r| r.oidc_issuer.zip(r.id_token))
+        .map(|(issuer, id_token)| EndedIdpSession { issuer, id_token }))
+}
+
+/// API tokens that never expire.
+pub async fn count_unexpiring_tokens(pool: &PgPool) -> StorageResult<i64> {
+    Ok(
+        sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM api_tokens WHERE expires_at IS NULL"#)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+/// When the API token with this hash expires; `None` if it never does (or is gone).
+pub async fn token_expiry(pool: &PgPool, hash: &str) -> StorageResult<Option<OffsetDateTime>> {
+    Ok(sqlx::query_scalar!(
+        "SELECT expires_at FROM api_tokens WHERE token_hash = $1",
+        hash
+    )
+    .fetch_optional(pool)
+    .await?
+    .flatten())
 }
 
 /// Role and scopes of a user, for permission checks.

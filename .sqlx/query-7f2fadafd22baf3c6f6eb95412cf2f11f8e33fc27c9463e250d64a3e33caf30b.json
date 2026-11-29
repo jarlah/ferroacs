@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET role = $4\n         WHERE id = $1 AND oidc_issuer = $2 AND oidc_subject = $3 AND role <> $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7f2fadafd22baf3c6f6eb95412cf2f11f8e33fc27c9463e250d64a3e33caf30b"
+}

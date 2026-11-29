@@ -120,11 +120,28 @@ pub async fn handler(State(state): State<AppState>, headers: HeaderMap) -> Respo
             .into_response();
     };
     let mut body = handle.render();
+    body.push_str(&provider_gauges(&state));
     match fleet_gauges(&state).await {
         Ok(g) => body.push_str(&g),
         Err(e) => tracing::warn!(error = %e, "metrics: fleet gauges unavailable"),
     }
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
+}
+
+/// Whether this node can use each OIDC provider.
+fn provider_gauges(state: &AppState) -> String {
+    use std::fmt::Write;
+    let Some(providers) = &state.oidc else {
+        return String::new();
+    };
+    let name = "ferroacs_oidc_provider_up";
+    let mut s = format!(
+        "# HELP {name} Whether discovery and keys of an OIDC provider are available\n# TYPE {name} gauge\n"
+    );
+    for (id, status) in providers.status() {
+        let _ = writeln!(s, "{name}{{provider=\"{id}\"}} {}", u8::from(status.up));
+    }
+    s
 }
 
 async fn fleet_gauges(state: &AppState) -> anyhow::Result<String> {

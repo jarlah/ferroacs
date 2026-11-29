@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET full_name = $4\n         WHERE id = $1 AND oidc_issuer = $2 AND oidc_subject = $3 AND full_name <> $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "58eb49d54036b10cb6d3d6876eeca39d69b9f97a32ed223b3444b00468fa8e89"
+}

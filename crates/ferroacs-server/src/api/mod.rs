@@ -1,5 +1,6 @@
 //! REST/JSON API `/api/v1` (ADR-0010), replacing the FreeACS SOAP web service and used by the
-//! CLI. Authentication: bearer API token, HTTP Basic, or the UI session cookie.
+//! CLI. Authentication: bearer API token (personal, or from `POST /api/v1/login/token`) or the
+//! UI session cookie. HTTP Basic is not accepted.
 
 pub mod handlers;
 
@@ -7,10 +8,9 @@ use argon2::Argon2;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use base64::Engine as _;
 use ferroacs_model::api::Principal;
 use ferroacs_model::ids::{ProfileId, UnitTypeId};
 use ferroacs_storage::StorageError;
@@ -21,7 +21,8 @@ use crate::app::AppState;
 
 pub const UI_COOKIE: &str = "ferroacs_ui";
 
-/// Errors as JSON `{"error": …}` with a proper status.
+/// Errors as JSON `{"error": …}` with a proper status. A 401 asks for a token, never for a
+/// password: no request is authenticated by one.
 #[derive(Debug)]
 pub struct ApiError(pub StatusCode, pub String);
 
@@ -40,7 +41,7 @@ impl IntoResponse for ApiError {
         if self.0 == StatusCode::UNAUTHORIZED {
             r.headers_mut().insert(
                 header::WWW_AUTHENTICATE,
-                header::HeaderValue::from_static("Basic realm=\"ferroacs\""),
+                header::HeaderValue::from_static("Bearer realm=\"ferroacs\""),
             );
         }
         r
@@ -123,6 +124,46 @@ pub fn verify_password(password: &str, phc: Option<&str>) -> bool {
         })
 }
 
+/// The secret of a new UI session; only its hash is stored.
+pub fn new_session_secret() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+/// A `Set-Cookie` value for an `HttpOnly`, `SameSite=Lax` cookie. A `max_age` of 0 removes
+/// the cookie.
+pub fn set_cookie(name: &str, value: &str, path: &str, max_age: i64, secure: bool) -> String {
+    let secure = if secure { "; Secure" } else { "" };
+    format!("{name}={value}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")
+}
+
+/// The token of an `Authorization: Bearer` header.
+pub fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+}
+
+/// The first cookie called `name`.
+pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|kv| {
+            kv.trim()
+                .strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+                .map(str::to_owned)
+        })
+}
+
 /// An authenticated caller (wraps the shared [`Principal`] checks).
 #[derive(Debug, Clone)]
 pub struct Auth {
@@ -169,48 +210,18 @@ pub async fn principal(pool: &sqlx::PgPool, user: User) -> Result<Principal, Sto
 
 async fn resolve(state: &AppState, parts: &Parts) -> Result<Option<(User, Authority)>, ApiError> {
     let pool = &state.pool;
-    if let Some(h) = parts
-        .headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(token) = h.strip_prefix("Bearer ") {
-            let token = token.trim();
-            return match users::user_for_token(pool, token).await? {
-                Some(id) => Ok(Some((
-                    users::get(pool, id).await?,
-                    Authority::api_token(token),
-                ))),
-                None => Ok(None),
-            };
-        }
-        if let Some(b) = h.strip_prefix("Basic ") {
-            let decoded = base64::engine::general_purpose::STANDARD
-                .decode(b.trim())
-                .ok()
-                .and_then(|d| String::from_utf8(d).ok());
-            if let Some((u, p)) = decoded.as_deref().and_then(|d| d.split_once(':'))
-                && let Some((user, hash)) = users::by_username(pool, u).await?
-                && verify_password(p, hash.as_deref())
-            {
-                return Ok(Some((user, Authority::Standing)));
-            }
-            return Ok(None);
-        }
+    let idp_only = state.config.oidc.is_some();
+    if let Some(token) = bearer(&parts.headers) {
+        return match users::user_for_token(pool, token, idp_only).await? {
+            Some(id) => Ok(Some((
+                users::get(pool, id).await?,
+                Authority::api_token(token),
+            ))),
+            None => Ok(None),
+        };
     }
-    let cookie = parts
-        .headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .find_map(|kv| {
-            kv.trim()
-                .strip_prefix(&format!("{UI_COOKIE}="))
-                .map(str::to_owned)
-        });
-    if let Some(secret) = cookie
-        && let Some(id) = users::user_for_session(pool, &secret).await?
+    if let Some(secret) = cookie_value(&parts.headers, UI_COOKIE)
+        && let Some(id) = users::user_for_session(pool, &secret, idp_only).await?
     {
         let authority = Authority::session(&secret);
         return Ok(Some((users::get(pool, id).await?, authority)));
@@ -238,8 +249,15 @@ impl FromRequestParts<AppState> for Auth {
 }
 
 /// Creates the first admin from `FERROACS_ADMIN_PASSWORD` when there are no users yet.
+/// With OIDC there is no password to give them, so it only says how to make one.
 pub async fn bootstrap_admin(state: &AppState) -> anyhow::Result<()> {
     if users::count(&state.pool).await? > 0 {
+        return Ok(());
+    }
+    if state.config.oidc.is_some() {
+        tracing::warn!(
+            "no users exist; create an admin with `ferroacs-server user create --username <name> --role admin --oidc-subject <subject>` (add --provider with several providers)"
+        );
         return Ok(());
     }
     match std::env::var("FERROACS_ADMIN_PASSWORD") {
@@ -258,6 +276,21 @@ pub async fn bootstrap_admin(state: &AppState) -> anyhow::Result<()> {
         _ => tracing::warn!(
             "no users exist; set FERROACS_ADMIN_PASSWORD (>= 8 chars) to create 'admin'"
         ),
+    }
+    Ok(())
+}
+
+/// Reports API tokens from before OIDC that will outlive their owner's removal at the IdP.
+pub async fn report_unexpiring_tokens(state: &AppState) -> anyhow::Result<()> {
+    if state.config.oidc.is_none() {
+        return Ok(());
+    }
+    let tokens = users::count_unexpiring_tokens(&state.pool).await?;
+    if tokens > 0 {
+        tracing::warn!(
+            tokens,
+            "API tokens that never expire exist; they keep working when their owner is removed at the identity provider, so review them"
+        );
     }
     Ok(())
 }

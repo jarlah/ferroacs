@@ -6,6 +6,8 @@
     clippy::field_reassign_with_default
 )]
 
+pub mod browser;
+
 use ferroacs_server::Config;
 use ferroacs_server::config::{AuthMode, Registration};
 use sqlx::PgPool;
@@ -43,7 +45,7 @@ pub async fn start(pool: PgPool, mut cfg: Config) -> TestServer {
     let base = format!("http://{addr}");
     cfg.public_url.clone_from(&base);
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-    let state = ferroacs_server::AppState::new(pool.clone(), cfg, "test-node".into());
+    let state = ferroacs_server::AppState::new(pool.clone(), cfg, "test-node".into()).unwrap();
     ferroacs_server::start_udp_services(&state).await.unwrap();
     let s2 = state.clone();
     tokio::spawn(async move {
@@ -186,7 +188,7 @@ pub async fn start_tls(
     cfg.public_url.clone_from(&base);
     cfg.tls = Some(tls);
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-    let state = ferroacs_server::AppState::new(pool.clone(), cfg, "test-node".into());
+    let state = ferroacs_server::AppState::new(pool.clone(), cfg, "test-node".into()).unwrap();
     let s2 = state.clone();
     tokio::spawn(async move {
         ferroacs_server::serve_state(s2, listener, async {
@@ -201,4 +203,78 @@ pub async fn start_tls(
         state,
         _shutdown: tx,
     }
+}
+
+/// Signs in with a password, as `ferroacs login` does, and returns the token.
+pub async fn login_token(base: &str, username: &str, password: &str) -> String {
+    let response: serde_json::Value = reqwest::Client::new()
+        .post(format!("{base}/api/v1/login/token"))
+        .json(&serde_json::json!({"username": username, "password": password}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    response["token"].as_str().unwrap().into()
+}
+
+/// Fetches a page signed in with `session`, once the server has tried to reach every OIDC
+/// provider. Rendering needs more stack than a debug test thread has, so the server runs on
+/// its own runtime.
+pub async fn render(pool: &PgPool, config: Config, path: &str, session: &str) -> String {
+    // `AppState::new` does this too, but the client below may be built before it runs.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_stack_size(8 * 1024 * 1024)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}{path}", listener.local_addr().unwrap());
+    let options = pool.connect_options().as_ref().clone();
+    let (started, state) = tokio::sync::oneshot::channel();
+    runtime.spawn(async move {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let state = ferroacs_server::AppState::new(pool, config, "render-node".into()).unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        let _ = started.send(state.clone());
+        ferroacs_server::serve_state(state, listener, std::future::pending())
+            .await
+            .unwrap();
+    });
+    let state = state.await.unwrap();
+    if let Some(providers) = &state.oidc {
+        for _ in 0..1000 {
+            if providers
+                .status()
+                .all(|(_, s)| s.up || s.last_error.is_some())
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    let page = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .unwrap()
+        .get(url)
+        .header("cookie", format!("ferroacs_ui={session}"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .expect("the page must render completely");
+    runtime.shutdown_background();
+    page
 }

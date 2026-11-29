@@ -12,6 +12,107 @@ async fn cli(base: &str, token: &str, args: &[&str]) -> anyhow::Result<String> {
     ferroacs_cli::run(ferroacs_cli::Cli::try_parse_from(v)?).await
 }
 
+const LOGIN: [&str; 5] = ["login", "--username", "admin", "--password", "admin-pass"];
+
+fn credentials_file(name: &str) -> String {
+    let unique = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    std::env::temp_dir()
+        .join(format!(
+            "ferroacs-cli-{name}-{}-{unique}/credentials.json",
+            std::process::id()
+        ))
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Runs a command that authenticates with what is stored in `credentials`.
+async fn stored(base: &str, credentials: &str, args: &[&str]) -> anyhow::Result<String> {
+    let mut v = vec!["ferroacs", "--url", base, "--credentials", credentials];
+    v.extend_from_slice(args);
+    // An empty token counts as none, whatever the environment of the tests holds.
+    v.extend_from_slice(&["--token", ""]);
+    ferroacs_cli::run(ferroacs_cli::Cli::try_parse_from(v)?).await
+}
+
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn cli_logs_in_and_out(pool: PgPool) {
+    let server = common::start(pool.clone(), common::config()).await;
+    let hash = ferroacs_server::api::hash_password("admin-pass").unwrap();
+    users::create(
+        &pool,
+        &Username::try_from("admin").unwrap(),
+        "",
+        &hash,
+        Role::Admin,
+    )
+    .await
+    .unwrap();
+    let base = server.base.as_str();
+    let file = credentials_file("login");
+    let logins = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM api_tokens WHERE password_login")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let whoami = async || stored(base, &file, &["whoami"]).await;
+
+    let error = whoami().await.unwrap_err().to_string();
+    assert!(error.contains("run `ferroacs login`"), "{error}");
+    let error = stored(
+        base,
+        &file,
+        &["login", "--username", "admin", "--password", "wrong"],
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("invalid credentials"), "{error}");
+    assert!(!std::path::Path::new(&file).exists());
+
+    let out = stored(base, &file, &LOGIN).await.unwrap();
+    assert!(out.contains("as admin until "), "{out}");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(!saved.contains("admin-pass"), "{saved}");
+    assert!(whoami().await.unwrap().contains("admin"));
+    // A trailing slash is the same server.
+    let slash = format!("{base}/");
+    assert!(stored(&slash, &file, &["whoami"]).await.is_ok());
+    // `--token` wins over the stored login.
+    let error = cli(base, "not-a-token", &["--credentials", &file, "whoami"])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("401") && !error.contains("stored"),
+        "{error}"
+    );
+
+    // Logging in again revokes the login it replaces.
+    stored(base, &file, &LOGIN).await.unwrap();
+    assert_eq!(logins().await, 1);
+
+    // A login that ended at the server is reported as such.
+    sqlx::query("DELETE FROM api_tokens")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let error = whoami().await.unwrap_err().to_string();
+    assert!(error.contains("expired or was revoked"), "{error}");
+
+    stored(base, &file, &LOGIN).await.unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let token = saved[base]["token"].as_str().unwrap().to_owned();
+    let out = stored(base, &file, &["logout"]).await.unwrap();
+    assert!(out.starts_with("logged out"), "{out}");
+    assert_eq!(logins().await, 0);
+    assert!(cli(base, &token, &["whoami"]).await.is_err());
+    let out = stored(base, &file, &["logout"]).await.unwrap();
+    assert!(out.starts_with("not logged in"), "{out}");
+}
+
 #[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
 async fn cli_drives_the_api(pool: PgPool) {
     let server = common::start(pool.clone(), common::config()).await;
@@ -25,21 +126,12 @@ async fn cli_drives_the_api(pool: PgPool) {
     )
     .await
     .unwrap();
-    let token = ferroacs_cli::run(
-        ferroacs_cli::Cli::try_parse_from([
-            "ferroacs",
-            "--url",
-            &server.base,
-            "--user",
-            "admin",
-            "--password",
-            "admin-pass",
-            "token",
-            "create",
-            "t",
-            "--raw",
-        ])
-        .unwrap(),
+    let credentials = credentials_file("drives");
+    stored(&server.base, &credentials, &LOGIN).await.unwrap();
+    let token = stored(
+        &server.base,
+        &credentials,
+        &["token", "create", "t", "--raw"],
     )
     .await
     .unwrap();

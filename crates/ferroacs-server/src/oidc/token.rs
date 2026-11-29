@@ -1,13 +1,15 @@
-//! Bearer access tokens: routing to a provider and validation (design/OIDC.md §2.1, §6).
+//! The configured providers, and bearer access tokens: routing to a provider and validation
+//! (design/OIDC.md §2.1, §6).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use ferroacs_model::ids::{OidcSubject, ProviderId};
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 use time::OffsetDateTime;
 
-use super::cache::{CachePolicy, DiscoveryCache, KeyError, Status, http_client};
+use super::cache::{CachePolicy, DiscoveryCache, KeyError, Status, http_client, token_client};
 use super::config::{ApiResource, OidcConfig, ProviderConfig};
 use super::jws::{self, JwsError};
 
@@ -38,14 +40,22 @@ pub enum Rejection {
     NotAccessToken(&'static str),
     #[error("missing or invalid subject claim")]
     Subject,
+    #[error("wrong issuer")]
+    Issuer,
+    #[error("missing or invalid iat")]
+    IssuedAt,
+    #[error("wrong nonce")]
+    Nonce,
+    #[error("wrong or missing authorized party (azp)")]
+    AuthorizedParty,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum BearerError {
-    /// Answer 401.
+pub enum TokenError {
+    /// Answer 401 to a bearer token.
     #[error("invalid token: {0}")]
     Invalid(#[from] Rejection),
-    /// Answer 503.
+    /// Answer 503 to a bearer token.
     #[error("OIDC provider {0} is unavailable")]
     Unavailable(ProviderId),
 }
@@ -78,47 +88,104 @@ pub struct Provider {
     pub cache: DiscoveryCache,
 }
 
+impl Provider {
+    /// The signature check shared by access and ID tokens: an allowed algorithm and a key of
+    /// this provider.
+    pub(super) async fn verify_signature(
+        &self,
+        jwt: &jws::Unverified<'_>,
+        algorithms: &[jws::Alg],
+    ) -> Result<Map<String, Value>, TokenError> {
+        let alg = jwt
+            .alg
+            .filter(|a| algorithms.contains(a))
+            .ok_or(Rejection::Jws(JwsError::Algorithm))?;
+        let kid = jwt.kid.as_deref().ok_or(Rejection::UnknownKid)?;
+        let key = self.cache.key(kid).await.map_err(|e| match e {
+            KeyError::Unavailable => TokenError::Unavailable(self.id.clone()),
+            KeyError::UnknownKid => Rejection::UnknownKid.into(),
+        })?;
+        Ok(jwt.verify(alg, &key).map_err(Rejection::from)?)
+    }
+}
+
 /// Every configured provider with its key cache.
 #[derive(Debug)]
-pub struct Providers(IndexMap<ProviderId, Arc<Provider>>);
+pub struct Providers {
+    all: IndexMap<ProviderId, Arc<Provider>>,
+    policy: CachePolicy,
+    /// For token endpoints.
+    token_http: reqwest::Client,
+}
 
 impl Providers {
-    /// Does no network traffic: each provider is discovered when first needed.
+    /// Does no network traffic: that starts with [`Providers::spawn_refresh`] or the first
+    /// request that needs a provider.
     pub fn new(config: &OidcConfig, policy: CachePolicy) -> reqwest::Result<Self> {
         let http = http_client()?;
-        Ok(Self(
-            config
-                .providers
-                .iter()
-                .map(|(id, p)| {
-                    let provider = Provider {
-                        id: id.clone(),
-                        config: p.clone(),
-                        cache: DiscoveryCache::new(id.clone(), p, http.clone(), policy),
-                    };
-                    (id.clone(), Arc::new(provider))
-                })
-                .collect(),
-        ))
+        let all = config
+            .providers
+            .iter()
+            .map(|(id, p)| {
+                let provider = Provider {
+                    id: id.clone(),
+                    config: p.clone(),
+                    cache: DiscoveryCache::new(id.clone(), p, http.clone(), policy),
+                };
+                (id.clone(), Arc::new(provider))
+            })
+            .collect();
+        Ok(Self {
+            all,
+            policy,
+            token_http: token_client()?,
+        })
+    }
+
+    /// Discovers every provider now and keeps it fresh, each in a task of its own so that a
+    /// slow one delays no other. The tasks end when the last handle to the providers is gone.
+    pub fn spawn_refresh(self: &Arc<Self>) {
+        // How often to look; the cache decides whether anything is fetched.
+        let tick = self.policy.backoff_min.max(Duration::from_millis(100));
+        for provider in self.all.values() {
+            let provider = Arc::clone(provider);
+            let alive = Arc::downgrade(self);
+            tokio::spawn(async move {
+                while alive.strong_count() > 0 {
+                    provider.cache.maintain().await;
+                    tokio::time::sleep(tick).await;
+                }
+            });
+        }
     }
 
     pub fn get(&self, id: &ProviderId) -> Option<&Arc<Provider>> {
-        self.0.get(id)
+        self.all.get(id)
     }
 
     /// The one provider whose issuer is exactly `issuer`.
     pub fn by_issuer(&self, issuer: &str) -> Option<&Arc<Provider>> {
-        self.0.values().find(|p| p.config.issuer == issuer)
+        self.all.values().find(|p| p.config.issuer == issuer)
+    }
+
+    /// The HTTP client for token requests.
+    pub(super) fn token_http(&self) -> &reqwest::Client {
+        &self.token_http
+    }
+
+    /// In file order.
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<Provider>> {
+        self.all.values()
     }
 
     /// In file order.
     pub fn status(&self) -> impl Iterator<Item = (&ProviderId, Status)> {
-        self.0.iter().map(|(id, p)| (id, p.cache.status()))
+        self.all.iter().map(|(id, p)| (id, p.cache.status()))
     }
 
     /// Validates a bearer access token. The unverified `iss` picks exactly one provider;
     /// providers are never tried in turn.
-    pub async fn verify_access_token(&self, token: &str) -> Result<VerifiedToken, BearerError> {
+    pub async fn verify_access_token(&self, token: &str) -> Result<VerifiedToken, TokenError> {
         let jwt = jws::parse(token).map_err(Rejection::from)?;
         let issuer = jwt
             .claims
@@ -127,16 +194,7 @@ impl Providers {
             .ok_or(Rejection::NoIssuer)?;
         let provider = self.by_issuer(issuer).ok_or(Rejection::UnknownIssuer)?;
         let api = provider.config.api.as_ref().ok_or(Rejection::NoApi)?;
-        let alg = jwt
-            .alg
-            .filter(|a| api.algorithms.contains(a))
-            .ok_or(Rejection::Jws(JwsError::Algorithm))?;
-        let kid = jwt.kid.as_deref().ok_or(Rejection::UnknownKid)?;
-        let key = provider.cache.key(kid).await.map_err(|e| match e {
-            KeyError::Unavailable => BearerError::Unavailable(provider.id.clone()),
-            KeyError::UnknownKid => Rejection::UnknownKid.into(),
-        })?;
-        let claims = jwt.verify(alg, &key).map_err(Rejection::from)?;
+        let claims = provider.verify_signature(&jwt, &api.algorithms).await?;
         let subject = check_access_claims(
             jwt.typ.as_deref(),
             &claims,
@@ -154,7 +212,7 @@ impl Providers {
 }
 
 /// `aud` as a list; `None` unless it is a string or an array of strings.
-fn audiences(claims: &Map<String, Value>) -> Option<Vec<&str>> {
+pub(super) fn audiences(claims: &Map<String, Value>) -> Option<Vec<&str>> {
     match claims.get("aud")? {
         Value::String(s) => Some(vec![s]),
         Value::Array(a) => a.iter().map(Value::as_str).collect(),
@@ -170,19 +228,11 @@ fn timestamp(claims: &Map<String, Value>, name: &str) -> Result<Option<f64>, ()>
     }
 }
 
-/// Everything but the signature, which the caller has checked.
-fn check_access_claims(
-    typ: Option<&str>,
+/// A required `exp` and an optional `nbf`, with leeway for clock skew.
+pub(super) fn check_validity_period(
     claims: &Map<String, Value>,
-    provider: &ProviderConfig,
-    api: &ApiResource,
     now: OffsetDateTime,
-) -> Result<OidcSubject, Rejection> {
-    let audience = audiences(claims).ok_or(Rejection::Audience)?;
-    if !audience.contains(&api.audience.as_str()) {
-        return Err(Rejection::Audience);
-    }
-
+) -> Result<(), Rejection> {
     #[allow(clippy::cast_precision_loss)] // exact until the year 285 million
     let (now, leeway) = (now.unix_timestamp() as f64, LEEWAY_SECS as f64);
     let exp = timestamp(claims, "exp")
@@ -196,6 +246,23 @@ fn check_access_claims(
     if nbf.is_some_and(|nbf| now + leeway < nbf) {
         return Err(Rejection::NotYetValid);
     }
+    Ok(())
+}
+
+/// Everything but the signature, which the caller has checked.
+fn check_access_claims(
+    typ: Option<&str>,
+    claims: &Map<String, Value>,
+    provider: &ProviderConfig,
+    api: &ApiResource,
+    now: OffsetDateTime,
+) -> Result<OidcSubject, Rejection> {
+    let audience = audiences(claims).ok_or(Rejection::Audience)?;
+    if !audience.contains(&api.audience.as_str()) {
+        return Err(Rejection::Audience);
+    }
+
+    check_validity_period(claims, now)?;
 
     // An ID token comes from the same issuer and keys but is less protected: reject anything
     // that could be one.

@@ -1,19 +1,84 @@
 //! Login, dashboard, reports, devices.
 
+use ferroacs_model::api::LoginFailure;
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_params_map, use_query_map};
 
 use crate::components::{
-    ConfirmButton, Empty, HBars, Icon, LinkButton, Loading, StackedBars, ago, badge, fmt_time,
-    js_escape, msg, severity_badge, status_badge, thousands, toaster, view_result,
+    ConfirmButton, Empty, ErrorState, HBars, Icon, LinkButton, Loading, StackedBars, ago, badge,
+    fmt_time, js_escape, msg, severity_badge, status_badge, thousands, toaster, view_result,
 };
 use crate::server::{
-    Dashboard, DeviceView, delete_override, device_action, enqueue_command, get_dashboard,
-    get_device, login, search_devices, set_override, unit_types,
+    Dashboard, DeviceView, LoginProvider, auth_config, delete_override, device_action,
+    enqueue_command, get_dashboard, get_device, login, search_devices, set_override, unit_types,
 };
 
 #[component]
 pub fn Login() -> impl IntoView {
+    let config = Resource::new(|| (), |()| auth_config());
+    view! {
+        <div class="login">
+            <div class="card">
+                <div class="brand"><div class="logo"><Icon name="zap"/></div><span>"ferroacs"</span></div>
+                <Suspense fallback=|| view! { <Loading rows=4/> }>
+                    {move || config.get().map(|c| match c {
+                        Ok(None) => view! { <PasswordLogin/> }.into_any(),
+                        Ok(Some(providers)) => view! { <ProviderLogin providers=providers/> }.into_any(),
+                        Err(e) => view! { <ErrorState error=e/> }.into_any(),
+                    })}
+                </Suspense>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn LoginTitle() -> impl IntoView {
+    view! {
+        <div>
+            <h1>"Sign in"</h1>
+            <p class="muted small">"TR-069 & TR-369 device management"</p>
+        </div>
+    }
+}
+
+/// One link per identity provider, and why the last attempt failed.
+#[component]
+fn ProviderLogin(providers: Vec<LoginProvider>) -> impl IntoView {
+    let query = use_query_map();
+    let error = move || {
+        query.with(|q| q.get("error")).map(|code| {
+            // Only known codes are explained; nothing from the URL is shown.
+            LoginFailure::from_code(&code)
+                .unwrap_or(LoginFailure::LoginFailed)
+                .message()
+        })
+    };
+    let return_to = move || {
+        query
+            .with(|q| q.get("return_to"))
+            .map(|r| format!("?return_to={}", js_escape(&r)))
+            .unwrap_or_default()
+    };
+    let none = providers.is_empty();
+    view! {
+        <div class="card-body stack">
+            <LoginTitle/>
+            {move || error().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+            {none.then(|| view! { <p class="small">"No identity provider is set up for signing in here."</p> })}
+            {providers.into_iter().map(|p| if p.available {
+                let (id, return_to) = (p.id, return_to);
+                // `rel="external"`: the router must leave this to the browser.
+                view! { <a class="btn primary" rel="external" href=move || format!("/auth/oidc/{id}/login{}", return_to())>{format!("Sign in with {}", p.display_name)}</a> }.into_any()
+            } else {
+                view! { <button class="btn" type="button" disabled=true>{format!("{} is unavailable", p.display_name)}</button> }.into_any()
+            }).collect_view()}
+        </div>
+    }
+}
+
+#[component]
+fn PasswordLogin() -> impl IntoView {
     let user = RwSignal::new(String::new());
     let pass = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
@@ -39,27 +104,19 @@ pub fn Login() -> impl IntoView {
         });
     };
     view! {
-        <div class="login">
-            <div class="card">
-                <div class="brand"><div class="logo"><Icon name="zap"/></div><span>"ferroacs"</span></div>
-                <form class="card-body stack" on:submit=submit>
-                    <div>
-                        <h1>"Sign in"</h1>
-                        <p class="muted small">"TR-069 & TR-369 device management"</p>
-                    </div>
-                    <div class="field">
-                        <label for="u">"Username"</label>
-                        <input id="u" class="input" autocomplete="username" required prop:value=move || user.get() on:input=move |e| user.set(event_target_value(&e))/>
-                    </div>
-                    <div class="field">
-                        <label for="p">"Password"</label>
-                        <input id="p" class="input" type="password" autocomplete="current-password" required prop:value=move || pass.get() on:input=move |e| pass.set(event_target_value(&e))/>
-                        <Show when=move || error.get().is_some()><span class="error">{move || error.get()}</span></Show>
-                    </div>
-                    <button class="btn primary" type="submit" disabled=move || busy.get()>{move || if busy.get() { "Signing in…" } else { "Sign in" }}</button>
-                </form>
+        <form class="card-body stack" on:submit=submit>
+            <LoginTitle/>
+            <div class="field">
+                <label for="u">"Username"</label>
+                <input id="u" class="input" autocomplete="username" required prop:value=move || user.get() on:input=move |e| user.set(event_target_value(&e))/>
             </div>
-        </div>
+            <div class="field">
+                <label for="p">"Password"</label>
+                <input id="p" class="input" type="password" autocomplete="current-password" required prop:value=move || pass.get() on:input=move |e| pass.set(event_target_value(&e))/>
+                <Show when=move || error.get().is_some()><span class="error">{move || error.get()}</span></Show>
+            </div>
+            <button class="btn primary" type="submit" disabled=move || busy.get()>{move || if busy.get() { "Signing in…" } else { "Sign in" }}</button>
+        </form>
     }
 }
 

@@ -67,6 +67,9 @@ pub struct UiClient {
     pub client_id: String,
     #[serde(default = "default_ui_scopes")]
     pub scopes: Vec<String>,
+    /// Allowed ID token signature algorithms. `none` and HS* cannot be configured.
+    #[serde(default = "default_algorithms")]
+    pub algorithms: Vec<Alg>,
     /// From `FERROACS_OIDC_<ID>_CLIENT_SECRET`, never from the file.
     #[serde(skip)]
     pub client_secret: Option<Secret>,
@@ -254,6 +257,11 @@ impl ProviderConfig {
         );
         if let Some(ui) = &self.ui {
             anyhow::ensure!(!ui.client_id.is_empty(), "ui.client_id must not be empty");
+            anyhow::ensure!(
+                ui.scopes.iter().any(|s| s == "openid"),
+                "ui.scopes must include openid"
+            );
+            anyhow::ensure!(!ui.algorithms.is_empty(), "ui.algorithms must not be empty");
         }
         if let Some(cli) = &self.cli {
             anyhow::ensure!(!cli.client_id.is_empty(), "cli.client_id must not be empty");
@@ -406,11 +414,13 @@ impl OidcConfig {
         })
     }
 
-    /// Startup warnings: OIDC is configured but not used for login, and insecure dev settings.
+    /// Startup warnings: settings that lock people out, and insecure ones.
     pub fn log_warnings(&self) {
-        tracing::warn!(
-            "[oidc] is configured but OIDC login is not active yet: users still sign in with local passwords and API tokens, and role_map and provisioning settings are not applied"
-        );
+        if self.providers.values().all(|p| p.ui.is_none()) {
+            tracing::warn!(
+                "no OIDC provider has a ui table, and password login is disabled: nobody can sign in to the UI"
+            );
+        }
         for (id, p) in &self.providers {
             if p.discovery_url
                 .as_deref()

@@ -16,6 +16,7 @@ pub mod jobs_admin;
 pub mod leases;
 pub mod maintenance;
 pub mod nodes;
+pub mod oidc;
 pub mod profiles;
 pub mod reports;
 pub mod sessions;

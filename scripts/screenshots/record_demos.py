@@ -246,8 +246,13 @@ def run_cli(*args):
     cli = os.path.join(ROOT, "target", "debug", "ferroacs")
     env = os.environ.copy()
     env["FERROACS_URL"] = BASE
-    env["FERROACS_USER"] = "admin"
-    env["FERROACS_PASSWORD"] = "admin-pass"
+    env["FERROACS_CREDENTIALS"] = os.path.join(ROOT, "target", "shots", "credentials.json")
+    subprocess.run(
+        [cli, "login", "--username", "admin"],
+        env={**env, "FERROACS_PASSWORD": "admin-pass"},
+        capture_output=True,
+        check=True,
+    )
     res = subprocess.run([cli, *args], env=env, capture_output=True, text=True, check=True)
     lines = res.stdout.strip().splitlines()
     if len(lines) > 12:
