@@ -1,7 +1,7 @@
 //! One provider's discovery document and JWKS (design/OIDC.md §2).
 //!
-//! Refreshed on demand: hourly, and for an unknown `kid` at most once per 30 s. While an IdP
-//! is down the last good keys stay in use, and a provider that was never reached is
+//! Refreshed on demand: hourly in the background, and for an unknown `kid`, which waits for
+//! the fetch, at most once per 30 s. While an IdP is down the last good keys stay in use, and a provider that was never reached is
 //! unavailable and retried with backoff. Every node keeps its own cache.
 
 use std::sync::{Arc, PoisonError, RwLock};
@@ -13,6 +13,8 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::Value;
 use time::OffsetDateTime;
+use tokio::sync::OwnedMutexGuard;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::config::{ProviderConfig, is_secure_transport};
@@ -173,41 +175,40 @@ impl DiscoveryCache {
         fetched.keys.get(kid).cloned().ok_or(KeyError::UnknownKid)
     }
 
-    /// The cached data, fetched first if it is missing, old, or lacks `kid`.
+    /// The cached data, fetched first if it is missing or lacks `kid`. Data that is merely old
+    /// is returned at once and refreshed in the background, so a slow IdP delays nobody.
     async fn current(&self, kid: Option<&str>) -> Option<Arc<Fetched>> {
         let cached = self.inner.read().fetched.clone();
-        let usable = cached
-            .as_ref()
-            .is_some_and(|f| kid.is_none_or(|k| f.keys.get(k).is_some()));
-        if usable
-            && cached
-                .as_ref()
-                .is_some_and(|f| f.at.elapsed() < self.inner.policy.max_age)
+        if let Some(f) = &cached
+            && kid.is_none_or(|k| f.keys.get(k).is_some())
         {
+            if f.at.elapsed() >= self.inner.policy.max_age
+                // Taken: someone else is already refreshing.
+                && let Ok(guard) = Arc::clone(&self.gate).try_lock_owned()
+            {
+                self.start_refresh(guard);
+            }
             return cached;
         }
-        let guard = if usable {
-            // Only old: if someone else is refreshing, the old keys will do.
-            match Arc::clone(&self.gate).try_lock_owned() {
-                Ok(g) => g,
-                Err(_) => return cached,
-            }
-        } else {
-            Arc::clone(&self.gate).lock_owned().await
-        };
-        if self.inner.may_fetch() {
-            let inner = Arc::clone(&self.inner);
-            // A task of its own: a client hanging up must not abort a fetch that has already
-            // used up the rate limit.
-            let task = tokio::spawn(async move {
-                inner.refresh().await;
-                drop(guard);
-            });
-            if let Err(e) = task.await {
-                tracing::error!(provider = %self.inner.id, error = %e, "OIDC discovery task failed");
-            }
+        let guard = Arc::clone(&self.gate).lock_owned().await;
+        if let Some(task) = self.start_refresh(guard)
+            && let Err(e) = task.await
+        {
+            tracing::error!(provider = %self.inner.id, error = %e, "OIDC discovery task failed");
         }
         self.inner.read().fetched.clone()
+    }
+
+    /// Fetches in a task of its own, if the rate limits allow it: a client hanging up must not
+    /// abort a fetch that has already used up the rate limit. The gate is held until it ends.
+    fn start_refresh(&self, guard: OwnedMutexGuard<()>) -> Option<JoinHandle<()>> {
+        self.inner.may_fetch().then(|| {
+            let inner = Arc::clone(&self.inner);
+            tokio::spawn(async move {
+                inner.refresh().await;
+                drop(guard);
+            })
+        })
     }
 }
 

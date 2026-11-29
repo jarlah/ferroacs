@@ -604,7 +604,7 @@ pub fn UsersPage() -> impl IntoView {
             let s = subject.get_untracked().trim().to_owned();
             let providers = list.get_untracked().and_then(Result::ok).map(|l| l.providers).unwrap_or_default();
             let pr = chosen_provider(provider, &providers);
-            leptos::task::spawn_local(async move { match create_user(u, p, r, pr, s).await { Ok(()) => { toast.ok("User created"); list.refetch(); } Err(e) => toast.error(msg(&e)) } }); }>
+            leptos::task::spawn_local(async move { match create_user(u, p, r, pr, s).await { Ok(()) => { toast.ok("User created"); for field in [uname, pass, subject] { field.set(String::new()); } list.refetch(); } Err(e) => toast.error(msg(&e)) } }); }>
             <div class="field"><label>"Username"</label><input class="input" prop:value=move || uname.get() on:input=move |e| uname.set(event_target_value(&e))/></div>
             <div class="field"><label>"Password"</label><input class="input" type="password" prop:value=move || pass.get() on:input=move |e| pass.set(event_target_value(&e))/></div>
             <div class="field"><label>"Role"</label><select class="input" on:change=move |e| role.set(event_target_value(&e))>
@@ -745,7 +745,12 @@ fn IdentityCell(
     on_change: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
-    let (provider, subject) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
+    // Relinking starts from the current provider, so changing only the subject keeps it.
+    let current = identity.as_ref().and_then(|i| i.provider_id.clone());
+    let (provider, subject) = (
+        RwSignal::new(current.unwrap_or_default()),
+        RwSignal::new(String::new()),
+    );
     let toast = toaster();
     let providers = StoredValue::new(providers);
     let linked = identity.is_some();

@@ -160,6 +160,8 @@ impl TestKey {
 struct IdpState {
     jwks: Vec<Value>,
     down: bool,
+    /// Accepts requests and never answers them.
+    hang: bool,
     jwks_hits: usize,
     /// Overrides parts of the discovery document.
     discovery: Option<Value>,
@@ -202,6 +204,10 @@ impl Idp {
         self.lock().down = down;
     }
 
+    fn set_hang(&self) {
+        self.lock().hang = true;
+    }
+
     fn hits(&self) -> usize {
         self.lock().jwks_hits
     }
@@ -235,6 +241,10 @@ impl Idp {
 }
 
 async fn discovery(State(idp): State<Idp>) -> Result<Json<Value>, StatusCode> {
+    let hang = idp.lock().hang;
+    if hang {
+        std::future::pending::<()>().await;
+    }
     let s = idp.lock();
     if s.down {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -309,6 +319,17 @@ fn eager() -> CachePolicy {
         backoff_min: Duration::ZERO,
         ..patient()
     }
+}
+
+/// Polls until `check` returns something.
+async fn eventually<T>(check: impl Fn() -> Option<T>) -> T {
+    for _ in 0..500 {
+        if let Some(found) = check() {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("condition not reached");
 }
 
 async fn rejection(providers: &Providers, token: &str) -> Rejection {
@@ -646,10 +667,92 @@ async fn old_keys_survive_an_outage() {
     p.verify_access_token(&token).await.expect("first");
     idp.set_down(true);
     p.verify_access_token(&token).await.expect("stale keys");
-    let (_, status) = p.status().next().expect("status");
+    // The refresh runs in the background.
+    let status = eventually(|| {
+        let (_, status) = p.status().next().expect("status");
+        status.last_error.is_some().then_some(status)
+    })
+    .await;
     assert!(status.up);
-    assert!(status.last_error.is_some());
     assert!(status.last_jwks_refresh.is_some());
+}
+
+#[tokio::test]
+async fn a_hanging_idp_does_not_delay_requests_that_old_keys_can_serve() {
+    let key = TestKey::es256("k1");
+    let idp = Idp::start(&[&key]).await;
+    let policy = CachePolicy {
+        max_age: Duration::ZERO,
+        ..eager()
+    };
+    let p = providers(&idp, policy);
+    let token = key.token(&idp.claims());
+    p.verify_access_token(&token).await.expect("first");
+    idp.set_hang();
+    // Well below the client's request timeout: the first request starts the refresh, the
+    // second finds it running.
+    for _ in 0..2 {
+        tokio::time::timeout(Duration::from_secs(2), p.verify_access_token(&token))
+            .await
+            .expect("not delayed")
+            .expect("stale keys");
+    }
+}
+
+#[tokio::test]
+async fn old_keys_are_refreshed_in_the_background() {
+    let (old, new) = (TestKey::es256("k1"), TestKey::es256("k1"));
+    let idp = Idp::start(&[&old]).await;
+    let policy = CachePolicy {
+        max_age: Duration::ZERO,
+        ..eager()
+    };
+    let p = providers(&idp, policy);
+    p.verify_access_token(&old.token(&idp.claims()))
+        .await
+        .expect("first");
+    // Same `kid`, so only the age can cause the refresh.
+    idp.set_keys(&[&new]);
+    let token = new.token(&idp.claims());
+    for _ in 0..500 {
+        if p.verify_access_token(&token).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the keys were not refreshed");
+}
+
+#[tokio::test]
+async fn every_key_of_a_duplicated_kid_is_usable() {
+    let keys = [
+        TestKey::es256("k1"),
+        TestKey::es256("k1"),
+        TestKey::ed25519("k1"),
+        TestKey::rsa("k1", "RS256"),
+        TestKey::rsa("k1", "PS256"),
+    ];
+    let idp = Idp::start(&[]).await;
+    // The RSA keys are each restricted to their own algorithm.
+    idp.lock().jwks = keys
+        .iter()
+        .map(|k| {
+            let mut jwk = k.jwk();
+            jwk["alg"] = json!(k.alg());
+            jwk
+        })
+        .collect();
+    let p = providers(&idp, patient());
+    for key in &keys {
+        let token = key.token(&idp.claims());
+        let verified = p.verify_access_token(&token).await;
+        assert!(verified.is_ok(), "{}: {verified:?}", key.alg());
+    }
+    // Sharing a `kid` does not make a stranger's signature good.
+    let stranger = TestKey::es256("k1").token(&idp.claims());
+    assert_eq!(rejection(&p, &stranger).await, JwsError::Signature.into());
+    let wrong_alg = TestKey::es384("k1").token(&idp.claims());
+    assert_eq!(rejection(&p, &wrong_alg).await, JwsError::Algorithm.into());
 }
 
 #[tokio::test]

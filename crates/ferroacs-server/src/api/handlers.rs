@@ -28,12 +28,12 @@ use ferroacs_storage::syslog::{
     self, HeartbeatInput, SearchFilter, SyslogEventInput, TriggerInput,
 };
 use ferroacs_storage::unit_types::{self, NewUnitType};
-use ferroacs_storage::users::{self, OidcIdentity, Role, Scope};
+use ferroacs_storage::users::{self, Authority, OidcIdentity, Role, Scope};
 use ferroacs_storage::{files, profiles};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{ApiError, ApiResult, Auth, hash_password};
+use super::{ApiError, ApiResult, Auth, MAX_TOKEN_DAYS, new_password_hash};
 use crate::app::AppState;
 use crate::oidc::OidcConfig;
 
@@ -1186,9 +1186,11 @@ async fn user_create(State(st): S, auth: Auth, Json(u): Json<UserInput>) -> ApiR
     let identity = u.oidc.map(|i| identity(&st, i)).transpose()?;
     // A password is optional only for a user who is linked to an IdP identity.
     let hash = match u.password {
-        Some(p) if p.len() >= 8 => Some(hash_password(&p)?),
+        Some(p) => Some(new_password_hash(&p)?),
         None if identity.is_some() => None,
-        _ => return Err(ApiError::bad("password of at least 8 characters required")),
+        None => {
+            return Err(ApiError::bad("password of at least 8 characters required"));
+        }
     };
     let id = users::insert(
         &st.pool,
@@ -1216,10 +1218,11 @@ async fn user_update(
             "link an existing user with PUT /api/v1/users/{id}/oidc-identity",
         ));
     }
+    // An empty password, like a missing one, keeps the current one.
     let hash = u
         .password
         .filter(|p| !p.is_empty())
-        .map(|p| hash_password(&p))
+        .map(|p| new_password_hash(&p))
         .transpose()?;
     users::update(&st.pool, UserId(id), &u.full_name, u.role, hash.as_deref()).await?;
     ok()
@@ -1306,11 +1309,26 @@ struct TokenInput {
 
 /// Creates an API token for the caller; the secret is returned once.
 async fn token_create(State(st): S, auth: Auth, Json(t): Json<TokenInput>) -> ApiResult<Value> {
+    if t.days
+        .is_some_and(|d| !(1..=i64::from(MAX_TOKEN_DAYS)).contains(&d))
+    {
+        return Err(ApiError::bad(format!(
+            "days must be between 1 and {MAX_TOKEN_DAYS}"
+        )));
+    }
     let secret = super::new_token_secret();
     let expires = t
         .days
         .map(|d| time::OffsetDateTime::now_utc() + time::Duration::days(d));
-    let id = users::create_token(&st.pool, auth.user.id, &t.name, &secret, expires).await?;
+    let id = users::create_token(
+        &st.pool,
+        auth.user.id,
+        &t.name,
+        &secret,
+        expires,
+        &auth.authority,
+    )
+    .await?;
     Ok(Json(json!({ "id": id, "token": secret })))
 }
 
@@ -1348,7 +1366,14 @@ async fn login(State(st): S, Json(l): Json<LoginInput>) -> Result<Response, ApiE
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    users::create_session(&st.pool, user.id, &secret, time::Duration::hours(12)).await?;
+    users::create_session(
+        &st.pool,
+        user.id,
+        &secret,
+        time::Duration::hours(12),
+        &Authority::Standing,
+    )
+    .await?;
     let secure = if st.config.secure_cookies() {
         "; Secure"
     } else {

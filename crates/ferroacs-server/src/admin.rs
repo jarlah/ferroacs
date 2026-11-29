@@ -4,15 +4,13 @@
 use std::fmt::Write as _;
 
 use clap::Subcommand;
-use ferroacs_model::ids::{OidcSubject, ProviderId, Username};
-use ferroacs_storage::users::{self, NewUser, OidcIdentity, Revoked, Role, User};
+use ferroacs_model::ids::{OidcSubject, ProviderId, UserId, Username};
+use ferroacs_storage::users::{self, Authority, NewUser, OidcIdentity, Revoked, Role, User};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
+use crate::api::MAX_TOKEN_DAYS;
 use crate::config::Config;
-
-/// Longest token lifetime when `[oidc]` sets no limit.
-const MAX_TOKEN_DAYS: u32 = 36_500;
 
 #[derive(Debug, Subcommand)]
 pub enum AdminCommand {
@@ -139,7 +137,15 @@ pub async fn run(config: &Config, pool: &PgPool, command: AdminCommand) -> anyho
             let user = find(pool, &username).await?;
             let secret = crate::api::new_token_secret();
             let expires_at = OffsetDateTime::now_utc() + expires;
-            users::create_token(pool, user.id, &name, &secret, Some(expires_at)).await?;
+            users::create_token(
+                pool,
+                user.id,
+                &name,
+                &secret,
+                Some(expires_at),
+                &Authority::Standing,
+            )
+            .await?;
             tracing::info!(user = %username, token = %name, %expires_at, "API token created");
             Ok(secret)
         }
@@ -159,7 +165,7 @@ async fn user(config: &Config, pool: &PgPool, command: UserCommand) -> anyhow::R
                 .map(|s| identity(config, provider.as_ref(), s))
                 .transpose()?;
             let first_user = users::count(pool).await? == 0;
-            users::insert(
+            let id = users::insert(
                 pool,
                 NewUser {
                     username: &username,
@@ -170,7 +176,16 @@ async fn user(config: &Config, pool: &PgPool, command: UserCommand) -> anyhow::R
                 },
             )
             .await?;
-            warn_no_password(&username, first_user);
+            let has_admin = users::list(pool)
+                .await?
+                .iter()
+                .any(|u| u.role == Role::Admin);
+            warn_no_password(id, &username, &full_name, role, has_admin);
+            if first_user {
+                tracing::warn!(
+                    "the database now has a user, so FERROACS_ADMIN_PASSWORD will no longer create `admin`"
+                );
+            }
             Ok(format!("created user {username} ({})", role.as_str()))
         }
         UserCommand::SetRole { username, role } => {
@@ -204,15 +219,43 @@ async fn user(config: &Config, pool: &PgPool, command: UserCommand) -> anyhow::R
 }
 
 /// Only while OIDC login does not exist yet (design/OIDC.md §11): phase 2 removes this.
-fn warn_no_password(username: &Username, first_user: bool) {
+fn warn_no_password(id: UserId, username: &Username, full_name: &str, role: Role, has_admin: bool) {
     tracing::warn!(
-        "{username} has no password and OIDC login is not active yet, so they cannot sign in to the UI. To set a password, get an admin's token (`ferroacs-server token create --username <admin> --expires 1d`) and send it to PUT /api/v1/users/{{id}}."
+        "{username} has no password and OIDC login is not active yet, so they cannot sign in to the UI. {}",
+        password_advice(id, username, full_name, role, has_admin)
     );
-    if first_user {
-        tracing::warn!(
-            "the database now has a user, so FERROACS_ADMIN_PASSWORD will no longer create `admin`"
-        );
-    }
+}
+
+/// How to give a new user a password through the API, which takes an admin.
+fn password_advice(
+    id: UserId,
+    username: &Username,
+    full_name: &str,
+    role: Role,
+    has_admin: bool,
+) -> String {
+    // Without any admin, the new user has to become one: nobody else can set the password.
+    let (first, admin, role) = if has_admin {
+        (String::new(), "<admin>".to_owned(), role)
+    } else {
+        (
+            format!(
+                "there is no admin yet, so first make one: `ferroacs-server user set-role --username {username} --role admin`. Then "
+            ),
+            username.to_string(),
+            Role::Admin,
+        )
+    };
+    // The update replaces the name and role, so it repeats the ones to keep.
+    let body = serde_json::json!({
+        "username": username,
+        "full_name": full_name,
+        "role": role,
+        "password": "<at least 8 characters>",
+    });
+    format!(
+        "To set a password, {first}get an admin's token (`ferroacs-server token create --username {admin} --expires 1d`) and send {body} to PUT /api/v1/users/{id}."
+    )
 }
 
 async fn list(config: &Config, pool: &PgPool) -> anyhow::Result<String> {
@@ -273,5 +316,37 @@ mod tests {
         for bad in ["", "d", "1", "0d", "-1d", "1w", "1.5h", "1dd", "1 d", "1æ"] {
             assert!(parse_lifetime(bad).is_err(), "{bad}");
         }
+    }
+
+    fn advice(role: Role, has_admin: bool) -> String {
+        let bob = Username::try_from("bob").expect("username");
+        password_advice(UserId(7), &bob, "Bob B", role, has_admin)
+    }
+
+    #[test]
+    fn password_advice_uses_an_existing_admin() {
+        let advice = advice(Role::Operator, true);
+        assert!(!advice.contains("set-role"), "{advice}");
+        assert!(advice.contains("--username <admin>"), "{advice}");
+        assert!(advice.contains("PUT /api/v1/users/7."), "{advice}");
+        // The body keeps what the update would otherwise replace.
+        for part in [
+            r#""username":"bob""#,
+            r#""full_name":"Bob B""#,
+            r#""role":"operator""#,
+        ] {
+            assert!(advice.contains(part), "{advice}");
+        }
+    }
+
+    #[test]
+    fn password_advice_makes_an_admin_first_when_there_is_none() {
+        let advice = advice(Role::Operator, false);
+        assert!(
+            advice.contains("user set-role --username bob --role admin"),
+            "{advice}"
+        );
+        assert!(advice.contains("token create --username bob "), "{advice}");
+        assert!(advice.contains(r#""role":"admin""#), "{advice}");
     }
 }

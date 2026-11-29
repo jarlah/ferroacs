@@ -137,29 +137,39 @@ impl Unverified<'_> {
     /// Checks the signature with `key` and returns the claims it covers. `alg` must be the
     /// token's algorithm, already allowed by the caller.
     pub fn verify(&self, alg: Alg, key: &Key) -> Result<Map<String, Value>, JwsError> {
-        if !key.algorithms.contains(&alg) {
-            return Err(JwsError::Algorithm);
-        }
         let mut signature_only = Validation::new(alg.to_library());
         signature_only.required_spec_claims.clear();
         signature_only.validate_exp = false;
         signature_only.validate_nbf = false;
         signature_only.validate_aud = false;
-        jsonwebtoken::decode::<Map<String, Value>>(self.token, &key.decoding, &signature_only)
-            .map(|data| data.claims)
-            .map_err(|_| JwsError::Signature)
+        let mut error = JwsError::Algorithm;
+        for candidate in key.0.iter().filter(|c| c.algorithms.contains(&alg)) {
+            let decoded = jsonwebtoken::decode::<Map<String, Value>>(
+                self.token,
+                &candidate.decoding,
+                &signature_only,
+            );
+            match decoded {
+                Ok(data) => return Ok(data.claims),
+                Err(_) => error = JwsError::Signature,
+            }
+        }
+        Err(error)
     }
 }
 
-/// A public signing key from a JWKS.
+/// The public signing keys a JWKS lists under one `kid`: normally exactly one.
 #[derive(Debug, Clone)]
-pub struct Key {
+pub struct Key(Vec<PublicKey>);
+
+#[derive(Debug, Clone)]
+struct PublicKey {
     /// What the key type allows, narrowed by the JWK's own `alg`.
     algorithms: Vec<Alg>,
     decoding: DecodingKey,
 }
 
-fn key(jwk: &Jwk) -> Option<Key> {
+fn public_key(jwk: &Jwk) -> Option<PublicKey> {
     if jwk
         .common
         .public_key_use
@@ -200,7 +210,7 @@ fn key(jwk: &Jwk) -> Option<Key> {
         let own = Alg::parse(serde_json::to_value(own).ok()?.as_str()?)?;
         algorithms.retain(|a| *a == own);
     }
-    Some(Key {
+    Some(PublicKey {
         algorithms,
         decoding: DecodingKey::from_jwk(jwk).ok()?,
     })
@@ -215,15 +225,22 @@ impl KeySet {
     /// types) are skipped, so one exotic key does not break the rest.
     pub fn from_json(jwks: &Value) -> Option<Self> {
         let keys = jwks.get("keys")?.as_array()?;
-        Some(Self(
-            keys.iter()
-                .filter_map(|k| {
-                    let jwk = Jwk::deserialize(k).ok()?;
-                    let key = key(&jwk)?;
-                    Some((jwk.common.key_id?, key))
-                })
-                .collect(),
-        ))
+        let mut set = HashMap::<String, Key>::new();
+        for k in keys {
+            let Ok(jwk) = Jwk::deserialize(k) else {
+                continue;
+            };
+            let Some(key) = public_key(&jwk) else {
+                continue;
+            };
+            if let Some(kid) = jwk.common.key_id {
+                set.entry(kid)
+                    .or_insert_with(|| Key(Vec::new()))
+                    .0
+                    .push(key);
+            }
+        }
+        Some(Self(set))
     }
 
     pub fn get(&self, kid: &str) -> Option<&Key> {

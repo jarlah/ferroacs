@@ -6,7 +6,8 @@ use crate::common;
 use clap::Parser;
 use ferroacs_model::ids::{ProviderId, Username};
 use ferroacs_server::Config;
-use ferroacs_storage::users::{self, Role};
+use ferroacs_storage::StorageError;
+use ferroacs_storage::users::{self, Authority, Role};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -263,10 +264,16 @@ async fn api_links_users_to_identities(pool: PgPool) {
 /// Gives a user a UI session and an API token.
 async fn give_access(pool: &PgPool, username: &str, secret: &str) {
     let user = users::by_username(pool, username).await.unwrap().unwrap().0;
-    users::create_session(pool, user.id, secret, time::Duration::hours(1))
-        .await
-        .unwrap();
-    users::create_token(pool, user.id, "t", secret, None)
+    users::create_session(
+        pool,
+        user.id,
+        secret,
+        time::Duration::hours(1),
+        &Authority::Standing,
+    )
+    .await
+    .unwrap();
+    users::create_token(pool, user.id, "t", secret, None, &Authority::Standing)
         .await
         .unwrap();
 }
@@ -364,6 +371,131 @@ async fn changing_a_link_revokes_sessions_and_tokens(pool: PgPool) {
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(has_access(&pool, "bystander").await, (true, true));
+}
+
+/// Waits until `n` queries of this database are held back by a lock.
+async fn lock_waiters(pool: &PgPool, n: i64) {
+    for _ in 0..500 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting >= n {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("expected {n} queries waiting for a lock");
+}
+
+/// A caller authenticated just before a relink must not get a token or session just after it.
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn credentials_created_during_a_relink_are_refused(pool: PgPool) {
+    create_admin(&pool).await;
+    let admin = users::by_username(&pool, "admin").await.unwrap().unwrap().0;
+    let identity = |subject: &str| users::OidcIdentity {
+        issuer: STAFF_ISSUER.into(),
+        subject: subject.parse().unwrap(),
+    };
+    let (old, new) = (identity("old"), identity("new"));
+    users::set_identity(&pool, admin.id, Some(&old))
+        .await
+        .unwrap();
+    give_access(&pool, "admin", "held").await;
+
+    // Holding the old token's row stops the relink after it has locked the user.
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM api_tokens FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let relink = tokio::spawn({
+        let (pool, new) = (pool.clone(), new.clone());
+        async move { users::set_identity(&pool, admin.id, Some(&new)).await }
+    });
+    lock_waiters(&pool, 1).await;
+    let token = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            let held = Authority::api_token("held");
+            users::create_token(&pool, admin.id, "late", "late", None, &held).await
+        }
+    });
+    let session = tokio::spawn({
+        let (pool, old) = (pool.clone(), old.clone());
+        async move {
+            let ttl = time::Duration::hours(1);
+            users::create_session(&pool, admin.id, "late", ttl, &Authority::Identity(old)).await
+        }
+    });
+    lock_waiters(&pool, 3).await;
+    holder.rollback().await.unwrap();
+
+    relink.await.unwrap().unwrap();
+    let token = token.await.unwrap();
+    assert!(matches!(token, Err(StorageError::Revoked)), "{token:?}");
+    let session = session.await.unwrap();
+    assert!(matches!(session, Err(StorageError::Revoked)), "{session:?}");
+    assert_eq!(has_access(&pool, "late").await, (false, false));
+
+    // What still holds is accepted, and a revoked session is not.
+    let ttl = time::Duration::hours(1);
+    let current = Authority::Identity(new);
+    users::create_session(&pool, admin.id, "fresh", ttl, &current)
+        .await
+        .unwrap();
+    let fresh = Authority::session("fresh");
+    users::create_token(&pool, admin.id, "t", "fresh", None, &fresh)
+        .await
+        .unwrap();
+    assert_eq!(has_access(&pool, "fresh").await, (true, true));
+    let gone = Authority::session("held");
+    let refused = users::create_token(&pool, admin.id, "t", "other", None, &gone).await;
+    assert!(matches!(refused, Err(StorageError::Revoked)), "{refused:?}");
+}
+
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn passwords_and_token_lifetimes_are_bounded(pool: PgPool) {
+    let server = common::start(pool.clone(), common::config()).await;
+    create_admin(&pool).await;
+    let admin = users::by_username(&pool, "admin").await.unwrap().unwrap().0;
+
+    let update = |password: &str| {
+        json!({"username": "admin", "full_name": "Admin", "role": "admin",
+               "password": password})
+    };
+    let path = format!("/users/{}", admin.id);
+    let (s, v) = send(&server, Method::PUT, &path, Some(update("short"))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    // An empty password keeps the current one, which `send` goes on using.
+    let (s, v) = send(&server, Method::PUT, &path, Some(update(""))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    for days in [i64::MIN, -1, 0, 36_501, i64::MAX] {
+        let body = json!({"name": "t", "days": days});
+        let (s, v) = send(&server, Method::POST, "/tokens", Some(body)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{days}: {v}");
+    }
+    for body in [
+        json!({"name": "t"}),
+        json!({"name": "t", "days": 1}),
+        json!({"name": "t", "days": 36_500}),
+    ] {
+        let (s, v) = send(&server, Method::POST, "/tokens", Some(body.clone())).await;
+        assert_eq!(s, StatusCode::OK, "{body}: {v}");
+        // A token can issue another one while it is valid.
+        let r = reqwest::Client::new()
+            .post(format!("{}/api/v1/tokens", server.base))
+            .bearer_auth(v["token"].as_str().unwrap())
+            .json(&json!({"name": "child"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+    }
 }
 
 #[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
@@ -693,7 +825,8 @@ async fn maintenance_deletes_expired_sessions_and_login_state(pool: PgPool) {
     create_admin(&pool).await;
     let admin = users::by_username(&pool, "admin").await.unwrap().unwrap().0;
     for (secret, ttl) in [("old", -1), ("current", 1)] {
-        users::create_session(&pool, admin.id, secret, time::Duration::hours(ttl))
+        let ttl = time::Duration::hours(ttl);
+        users::create_session(&pool, admin.id, secret, ttl, &Authority::Standing)
             .await
             .unwrap();
     }
@@ -789,7 +922,8 @@ async fn users_page_renders_linked_providers(pool: PgPool) {
     users::set_identity(&pool, admin.id, Some(&identity))
         .await
         .unwrap();
-    users::create_session(&pool, admin.id, "page-session", time::Duration::hours(1))
+    let ttl = time::Duration::hours(1);
+    users::create_session(&pool, admin.id, "page-session", ttl, &Authority::Standing)
         .await
         .unwrap();
 

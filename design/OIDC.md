@@ -118,7 +118,8 @@ for `oidc.public_url`. Set `oidc.public_url` only when browsers reach ferroacs a
 URL than CPEs do (e.g. CWMP on an internal network).
 
 **Discovery at runtime:** each provider has its own discovery/JWKS cache. It re-fetches JWKS on
-an unknown `kid` (rate-limited to once per 30 s per provider) and refreshes hourly. A background
+an unknown `kid` (rate-limited to once per 30 s per provider) and refreshes hourly. A request
+that old keys can serve does not wait for the refresh; one with an unknown `kid` does. A background
 task per node does the first discovery, the hourly refresh and the retries, so a provider recovers
 even when no request needs it (its login button is disabled while it is down). If discovery
 for a provider fails at startup, the server still starts. That provider is marked
@@ -349,6 +350,11 @@ setting the same identity again revoke nothing. Consequences: an admin who relin
 signed out, relinking after an `issuer` change (§2.1) deletes those users' API tokens, and during
 recovery `user set-subject` must come **before** `token create`.
 
+A request that was authenticated before the change must not get a new credential after it.
+Creating a session or token therefore locks the user row and checks what authorises it (the
+API token, the session, or the linked identity; a password stays valid) in the same transaction.
+The phase 2 callback creates its session on the authority of the identity it verified.
+
 **Switching OIDC off again** is supported. Users created through OIDC have no password and
 cannot log in until an admin sets one (`PUT /api/v1/users/{id}` with `password`, or the UI).
 The OIDC columns are kept, so switching back on restores the links.
@@ -439,7 +445,8 @@ API-token requests never touch the IdP, so tokens would otherwise outlive the us
 When `[oidc]` is configured:
 - Creating a token (`POST /api/v1/tokens` and so `ferroacs token create --days`, or the server
   CLI) requires `days` between 1 and `api_token_max_days`. A missing or larger value gets
-  `400`. (Today `days` is optional and unbounded. The UI has no token creation.)
+  `400`. (Without `[oidc]`, `days` is optional and between 1 and 36500. The UI has no token
+  creation.)
 - Tokens that existed before OIDC was switched on are left untouched. Startup logs how many
   non-expiring tokens exist, and the upgrade docs tell operators to review them.
 - Offboarding: remove the user from the IdP (blocks login and refresh) and, for immediate

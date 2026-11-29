@@ -10,6 +10,8 @@ pub enum StorageError {
     NotFound(&'static str),
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("the credential or identity behind this request has been revoked")]
+    Revoked,
     #[error(transparent)]
     Invalid(#[from] InvalidValue),
     #[error("corrupt row in {table}: {reason}")]

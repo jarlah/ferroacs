@@ -2,7 +2,7 @@
 
 use ferroacs_model::ids::{OidcSubject, ProfileId, UnitTypeId, UserId, Username};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 
 use crate::error::{StorageError, StorageResult, parse};
@@ -95,7 +95,8 @@ pub async fn set_identity(
     identity: Option<&OidcIdentity>,
 ) -> StorageResult<Revoked> {
     let mut tx = pool.begin().await?;
-    // The row lock also holds back new sessions and tokens of this user until the commit.
+    // The row lock holds back new sessions and tokens of this user until the commit, after
+    // which their authority is checked again (see `lock_authority`).
     let old = sqlx::query!(
         "SELECT oidc_issuer, oidc_subject FROM users WHERE id = $1 FOR UPDATE",
         id as UserId
@@ -256,23 +257,115 @@ pub async fn delete_scope(pool: &PgPool, id: i64) -> StorageResult<()> {
 
 pub use ferroacs_model::api::Token;
 
-/// Stores a token (only its SHA-256).
+/// What entitles a caller to a new API token or UI session. It is checked again while the
+/// credential is created, so that nothing is issued on the strength of access that was revoked
+/// after the caller was authenticated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Authority {
+    /// A password, or direct access to the database. A change of identity revokes neither.
+    Standing,
+    /// The API token with this hash.
+    ApiToken { hash: String },
+    /// The UI session with this hash.
+    Session { hash: String },
+    /// A login at the IdP: the user must still be linked to this identity.
+    Identity(OidcIdentity),
+}
+
+impl Authority {
+    pub fn api_token(secret: &str) -> Self {
+        Self::ApiToken {
+            hash: sha256_hex(secret),
+        }
+    }
+
+    pub fn session(secret: &str) -> Self {
+        Self::Session {
+            hash: sha256_hex(secret),
+        }
+    }
+}
+
+/// Locks the user until the transaction ends and confirms that `authority` still holds.
+///
+/// [`set_identity`] locks the same row, so it either waits for the new credential and revokes
+/// it, or has committed before the check here.
+async fn lock_authority(
+    tx: &mut PgConnection,
+    user: UserId,
+    authority: &Authority,
+) -> StorageResult<()> {
+    sqlx::query_scalar!(
+        "SELECT id FROM users WHERE id = $1 FOR SHARE",
+        user as UserId
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(StorageError::NotFound("user"))?;
+    // A statement of its own: it must see what was committed while waiting for the lock.
+    let holds = match authority {
+        Authority::Standing => true,
+        Authority::ApiToken { hash } => {
+            sqlx::query_scalar!(
+                r#"SELECT EXISTS(SELECT 1 FROM api_tokens WHERE token_hash = $1 AND user_id = $2
+                   AND (expires_at IS NULL OR expires_at > now())) AS "e!""#,
+                hash,
+                user as UserId
+            )
+            .fetch_one(&mut *tx)
+            .await?
+        }
+        Authority::Session { hash } => {
+            sqlx::query_scalar!(
+                r#"SELECT EXISTS(SELECT 1 FROM ui_sessions WHERE id_hash = $1 AND user_id = $2
+                   AND expires_at > now()) AS "e!""#,
+                hash,
+                user as UserId
+            )
+            .fetch_one(&mut *tx)
+            .await?
+        }
+        Authority::Identity(identity) => {
+            sqlx::query_scalar!(
+                r#"SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND oidc_issuer = $2
+                   AND oidc_subject = $3) AS "e!""#,
+                user as UserId,
+                identity.issuer.as_str(),
+                identity.subject.as_str(),
+            )
+            .fetch_one(&mut *tx)
+            .await?
+        }
+    };
+    if holds {
+        Ok(())
+    } else {
+        Err(StorageError::Revoked)
+    }
+}
+
+/// Stores a token (only its SHA-256), if `authority` still holds.
 pub async fn create_token(
     pool: &PgPool,
     user: UserId,
     name: &str,
     token: &str,
     expires_at: Option<OffsetDateTime>,
+    authority: &Authority,
 ) -> StorageResult<i64> {
-    Ok(sqlx::query_scalar!(
+    let mut tx = pool.begin().await?;
+    lock_authority(&mut tx, user, authority).await?;
+    let id = sqlx::query_scalar!(
         "INSERT INTO api_tokens (user_id, name, token_hash, expires_at) VALUES ($1, $2, $3, $4) RETURNING id",
         user as UserId,
         name,
         sha256_hex(token),
         expires_at,
     )
-    .fetch_one(pool)
-    .await?)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(id)
 }
 
 /// Resolves a bearer token (and records its use).
@@ -308,21 +401,26 @@ pub async fn delete_token(pool: &PgPool, user: UserId, id: i64) -> StorageResult
     Ok(())
 }
 
-/// UI session: the cookie value is random; only its hash is stored.
+/// UI session: the cookie value is random; only its hash is stored. Created only if
+/// `authority` still holds.
 pub async fn create_session(
     pool: &PgPool,
     user: UserId,
     secret: &str,
     ttl: time::Duration,
+    authority: &Authority,
 ) -> StorageResult<()> {
+    let mut tx = pool.begin().await?;
+    lock_authority(&mut tx, user, authority).await?;
     sqlx::query!(
         "INSERT INTO ui_sessions (id_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))",
         sha256_hex(secret),
         user as UserId,
         ttl.as_seconds_f64(),
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 

@@ -103,9 +103,15 @@ pub async fn login(username: String, password: String) -> Result<User, ServerFnE
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    ferroacs_storage::users::create_session(&pool, user.id, &secret, time::Duration::hours(12))
-        .await
-        .map_err(err)?;
+    ferroacs_storage::users::create_session(
+        &pool,
+        user.id,
+        &secret,
+        time::Duration::hours(12),
+        &ferroacs_storage::users::Authority::Standing,
+    )
+    .await
+    .map_err(err)?;
     let resp = expect_context::<leptos_axum::ResponseOptions>();
     let secure = if expect_context::<Ctx>().secure_cookies {
         "; Secure"
@@ -814,6 +820,8 @@ pub async fn trigger_releases(unit_type: i64, trigger: i64) -> Result<Vec<Releas
 pub struct LinkedIdentity {
     /// The provider's display name, or the issuer when no provider is configured for it.
     pub provider: String,
+    /// `None` when no provider is configured for the issuer.
+    pub provider_id: Option<String>,
     pub subject: String,
 }
 
@@ -857,12 +865,13 @@ async fn user_row(
             )
         })
         .collect();
-    let identity = identity.map(|i| LinkedIdentity {
-        provider: providers
-            .iter()
-            .find(|p| p.issuer == i.issuer)
-            .map_or(i.issuer, |p| p.display_name.clone()),
-        subject: i.subject.into_inner(),
+    let identity = identity.map(|i| {
+        let configured = providers.iter().find(|p| p.issuer == i.issuer);
+        LinkedIdentity {
+            provider_id: configured.map(|p| p.id.to_string()),
+            provider: configured.map_or(i.issuer, |p| p.display_name.clone()),
+            subject: i.subject.into_inner(),
+        }
     });
     Ok(UserRow {
         user,
