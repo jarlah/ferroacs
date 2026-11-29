@@ -219,7 +219,8 @@ pub struct Config {
     pub metrics_token: Option<String>,
     /// Delete completed jobs older than this many days (J-18, 0 disables cleanup).
     pub job_retention_days: u32,
-    /// OpenID Connect providers (design/OIDC.md). Login does not use them yet.
+    /// OpenID Connect providers (design/OIDC.md). When set, people sign in through them and
+    /// password login is off.
     pub oidc: Option<OidcConfig>,
 }
 
@@ -260,6 +261,16 @@ impl Config {
     /// Browsers reach this server over HTTPS, so cookies get the `Secure` attribute.
     pub fn secure_cookies(&self) -> bool {
         self.tls.is_some() || self.behind_tls_proxy
+    }
+
+    /// The browser-facing base URL that OIDC redirect URIs are built on, without a
+    /// trailing slash.
+    pub fn oidc_public_url(&self) -> &str {
+        self.oidc
+            .as_ref()
+            .and_then(|o| o.public_url.as_deref())
+            .unwrap_or(&self.public_url)
+            .trim_end_matches('/')
     }
 
     /// Loads the configuration the server runs with.
@@ -330,6 +341,12 @@ impl Config {
         }
         if let Some(oidc) = &cfg.oidc {
             oidc.require_secrets()?;
+            let url = cfg.oidc_public_url();
+            if !reqwest::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
+                anyhow::bail!(
+                    "oidc.public_url (or public_url) must be an http(s) URL browsers can reach, not {url:?}"
+                );
+            }
         }
         if cfg.cwmp.auth != AuthMode::None && cfg.cwmp.username.is_none() {
             tracing::warn!(

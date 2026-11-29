@@ -249,7 +249,12 @@ async fn discovery(State(idp): State<Idp>) -> Result<Json<Value>, StatusCode> {
     if s.down {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    let mut doc = json!({"issuer": idp.base, "jwks_uri": format!("{}/jwks", idp.base)});
+    let mut doc = json!({
+        "issuer": idp.base,
+        "jwks_uri": format!("{}/jwks", idp.base),
+        "authorization_endpoint": format!("{}/authorize", idp.base),
+        "token_endpoint": format!("{}/token", idp.base),
+    });
     if let Some(Value::Object(o)) = &s.discovery {
         for (k, v) in o {
             doc[k] = v.clone();
@@ -334,7 +339,7 @@ async fn eventually<T>(check: impl Fn() -> Option<T>) -> T {
 
 async fn rejection(providers: &Providers, token: &str) -> Rejection {
     match providers.verify_access_token(token).await {
-        Err(BearerError::Invalid(r)) => r,
+        Err(TokenError::Invalid(r)) => r,
         other => panic!("expected a rejection, got {other:?}"),
     }
 }
@@ -771,7 +776,7 @@ async fn an_unreachable_provider_is_unavailable_until_retried() {
     let p = providers_from(&toml, eager());
     assert_eq!(
         p.verify_access_token(&token).await.expect_err("down"),
-        BearerError::Unavailable("partners".parse().expect("id"))
+        TokenError::Unavailable("partners".parse().expect("id"))
     );
     // The other provider is unaffected.
     p.verify_access_token(&staff_key.token(&staff.claims()))
@@ -791,7 +796,7 @@ async fn an_unreachable_provider_is_unavailable_until_retried() {
     partners.set_down(false);
     assert!(matches!(
         p.verify_access_token(&token).await,
-        Err(BearerError::Unavailable(_))
+        Err(TokenError::Unavailable(_))
     ));
 }
 
@@ -810,7 +815,7 @@ async fn discovery_must_name_the_configured_issuer_and_https_keys() {
         let p = providers(&idp, patient());
         assert!(matches!(
             p.verify_access_token(&key.token(&idp.claims())).await,
-            Err(BearerError::Unavailable(_))
+            Err(TokenError::Unavailable(_))
         ));
         let (_, status) = p.status().next().expect("status");
         let error = status.last_error.expect("error");
@@ -841,6 +846,83 @@ async fn discovery_url_overrides_where_discovery_is_fetched() {
     let p = providers_from(&toml, patient());
     let token = key.token(&idp.claims_with(&json!({ "iss": issuer })));
     p.verify_access_token(&token).await.expect("valid");
+}
+
+#[tokio::test]
+async fn ui_login_needs_secure_endpoints() {
+    let key = TestKey::es256("k1");
+    let idp = Idp::start(&[&key]).await;
+    for (changes, expected) in [
+        (json!({"token_endpoint": null}), "no token_endpoint"),
+        (
+            json!({"authorization_endpoint": null}),
+            "no authorization_endpoint",
+        ),
+        (
+            json!({"token_endpoint": "http://idp.example.com/token"}),
+            "does not use https",
+        ),
+        (
+            json!({"authorization_endpoint": "http://idp.example.com/auth"}),
+            "does not use https",
+        ),
+        (
+            json!({"end_session_endpoint": "http://idp.example.com/logout"}),
+            "does not use https",
+        ),
+    ] {
+        idp.lock().discovery = Some(changes.clone());
+        let p = providers(&idp, patient());
+        let cache = &p.all[0].cache;
+        assert!(cache.metadata().await.is_none(), "{changes}");
+        let error = cache.status().last_error.expect("error");
+        assert!(error.contains(expected), "{changes}: {error}");
+        // A provider without UI login does not use these endpoints.
+        let toml = api_toml("staff", &idp.base).replace(
+            "[providers.staff.ui]\n        client_id = \"ferroacs-ui\"\n",
+            "",
+        );
+        let api_only = providers_from(&toml, patient());
+        assert!(api_only.all[0].config.ui.is_none());
+        assert!(
+            api_only.all[0].cache.metadata().await.is_some(),
+            "{changes}"
+        );
+    }
+}
+
+/// No request is needed for a provider to be discovered, or to come back.
+#[tokio::test]
+async fn providers_are_discovered_and_retried_in_the_background() {
+    let key = TestKey::es256("k1");
+    let idp = Idp::start(&[&key]).await;
+    idp.set_down(true);
+    let p = Arc::new(providers(&idp, eager()));
+    p.spawn_refresh();
+    let status = || p.all[0].cache.status();
+    eventually(|| status().last_error).await;
+    assert!(!status().up);
+    idp.set_down(false);
+    eventually(|| status().up.then_some(())).await;
+    assert_eq!(status().last_error, None);
+    // The tasks keep no handle that would keep the providers, and so themselves, alive.
+    let alive = Arc::downgrade(&p);
+    drop(p);
+    assert!(alive.upgrade().is_none());
+}
+
+/// Old data is refreshed without a request, too.
+#[tokio::test]
+async fn old_discovery_is_refreshed_without_a_request() {
+    let key = TestKey::es256("k1");
+    let idp = Idp::start(&[&key]).await;
+    let policy = CachePolicy {
+        max_age: Duration::from_millis(50),
+        ..eager()
+    };
+    let p = Arc::new(providers(&idp, policy));
+    p.spawn_refresh();
+    eventually(|| (idp.hits() >= 3).then_some(())).await;
 }
 
 #[tokio::test]

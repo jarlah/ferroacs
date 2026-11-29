@@ -54,6 +54,12 @@ pub fn router(state: AppState) -> Router {
         .route("/metrics", get(metrics::handler))
         .layer(axum::middleware::from_fn(metrics::track))
         .layer(axum::extract::DefaultBodyLimit::max(limit));
+    // Outside the layers above: they only cover routes added before them.
+    let r = if state.oidc.is_some() {
+        r.merge(oidc::login::routes().layer(axum::middleware::from_fn(metrics::track)))
+    } else {
+        r
+    };
     #[cfg(feature = "ui")]
     let r = ui::mount(r, &state);
     r.with_state(state)
@@ -85,6 +91,9 @@ async fn run_http(
     tls: Option<std::sync::Arc<rustls::ServerConfig>>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
+    if let Some(providers) = &state.oidc {
+        providers.spawn_refresh();
+    }
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     match tls {
         Some(cfg) => {
@@ -119,8 +128,9 @@ pub async fn serve_with_pool(
     if let Some(oidc) = &config.oidc {
         oidc.log_warnings();
     }
-    let state = AppState::new(pool, config, node_id);
+    let state = AppState::new(pool, config, node_id)?;
     api::bootstrap_admin(&state).await?;
+    api::report_unexpiring_tokens(&state).await?;
     start_udp_services(&state).await?;
     // Node heartbeat for the cluster view.
     let hb = state.clone();

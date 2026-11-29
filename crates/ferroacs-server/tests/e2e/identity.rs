@@ -1,6 +1,6 @@
-//! OIDC foundations (design/OIDC.md phase 1): linking users to identities through the API, the
-//! CLI and the server subcommands, passwordless users, and the expired-row sweep. Password and
-//! token authentication behave as before.
+//! Users and OIDC identities: linking them through the API, the CLI and the server
+//! subcommands, revocation, credential limits and the expired-row sweep. Signing in through a
+//! provider is in `oidc_flow`.
 use crate::common;
 
 use clap::Parser;
@@ -12,10 +12,13 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-const STAFF_ISSUER: &str = "https://idp.example.com/realms/ferroacs";
-const PARTNERS_ISSUER: &str = "https://partners.example.com/";
+// `.invalid` never resolves, so discovery fails without touching the network.
+const STAFF_ISSUER: &str = "https://idp.invalid/realms/ferroacs";
+const PARTNERS_ISSUER: &str = "https://partners.invalid/";
+/// An API token of the admin made by [`create_admin`].
+const ADMIN_TOKEN: &str = "admin-token";
 
-/// Two providers. Nothing contacts them: login does not use OIDC yet.
+/// Two providers that cannot be reached; nothing here signs in through them.
 fn oidc_toml() -> String {
     format!(
         r#"
@@ -42,7 +45,7 @@ fn config_with_oidc() -> Config {
 
 async fn create_admin(pool: &PgPool) {
     let hash = ferroacs_server::api::hash_password("admin-pass").unwrap();
-    users::create(
+    let admin = users::create(
         pool,
         &Username::try_from("admin").unwrap(),
         "Admin",
@@ -51,6 +54,9 @@ async fn create_admin(pool: &PgPool) {
     )
     .await
     .unwrap();
+    users::create_token(pool, admin, "test", ADMIN_TOKEN, None, &Authority::Standing)
+        .await
+        .unwrap();
 }
 
 async fn send(
@@ -61,7 +67,7 @@ async fn send(
 ) -> (StatusCode, Value) {
     let mut r = reqwest::Client::new()
         .request(method, format!("{}/api/v1{path}", server.base))
-        .basic_auth("admin", Some("admin-pass"));
+        .bearer_auth(ADMIN_TOKEN);
     if let Some(b) = body {
         r = r.json(&b);
     }
@@ -91,11 +97,10 @@ async fn api_links_users_to_identities(pool: PgPool) {
     create_admin(&pool).await;
     let link = |s: &str| Some((STAFF_ISSUER.to_owned(), s.to_owned()));
 
-    // Without an identity, a password is still required.
+    // There are no passwords, and a provider must be a configured one.
     for body in [
-        json!({"username": "nopw", "role": "operator"}),
-        json!({"username": "nopw", "role": "operator", "password": "short"}),
-        json!({"username": "nopw", "role": "operator", "password": "short",
+        json!({"username": "nopw", "role": "operator", "password": "long-enough"}),
+        json!({"username": "nopw", "role": "operator", "password": "long-enough",
                "oidc": {"provider": "staff", "subject": "x"}}),
         json!({"username": "nopw", "role": "operator",
                "oidc": {"provider": "ghost", "subject": "x"}}),
@@ -103,6 +108,16 @@ async fn api_links_users_to_identities(pool: PgPool) {
         let (s, v) = send(&server, Method::POST, "/users", Some(body.clone())).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{body}: {v}");
     }
+    // A user can be made first and linked later.
+    let (s, v) = send(
+        &server,
+        Method::POST,
+        "/users",
+        Some(json!({"username": "later", "role": "operator"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(identity_of(&pool, "later").await, None);
     let (s, _) = send(
         &server,
         Method::POST,
@@ -127,7 +142,7 @@ async fn api_links_users_to_identities(pool: PgPool) {
         "{v}"
     );
 
-    // A linked user needs no password, and then cannot log in with one.
+    // A linked user.
     let (s, v) = send(
         &server,
         Method::POST,
@@ -139,44 +154,16 @@ async fn api_links_users_to_identities(pool: PgPool) {
     assert_eq!(s, StatusCode::OK, "{v}");
     let olga = v["id"].as_i64().unwrap();
     assert_eq!(identity_of(&pool, "olga").await, link("sub-olga"));
-    let c = reqwest::Client::new();
-    for password in ["", "anything-at-all"] {
-        let r = c
-            .post(format!("{}/api/v1/login", server.base))
-            .json(&json!({"username": "olga", "password": password}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
-        let r = c
-            .get(format!("{}/api/v1/whoami", server.base))
-            .basic_auth("olga", Some(password))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    // Passwords are still accepted, and work as before.
     let (s, v) = send(
         &server,
         Method::POST,
         "/users",
-        Some(
-            json!({"username": "pat", "role": "read_only", "password": "pat-password",
-                    "oidc": {"provider": "partners", "subject": "sub-pat"}}),
-        ),
+        Some(json!({"username": "pat", "role": "read_only",
+                    "oidc": {"provider": "partners", "subject": "sub-pat"}})),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let pat = v["id"].as_i64().unwrap();
-    let r = c
-        .post(format!("{}/api/v1/login", server.base))
-        .json(&json!({"username": "pat", "password": "pat-password"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::OK);
 
     // The list shows provider ids.
     let (_, list) = send(&server, Method::GET, "/users", None).await;
@@ -235,6 +222,14 @@ async fn api_links_users_to_identities(pool: PgPool) {
         Some(json!({"username": "olga", "role": "read_only", "password": "new-password"})),
     )
     .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = send(
+        &server,
+        Method::PUT,
+        &olga_path,
+        Some(json!({"username": "olga", "role": "read_only", "password": ""})),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(identity_of(&pool, "olga").await, link("sub-olga"));
 
@@ -252,9 +247,13 @@ async fn api_links_users_to_identities(pool: PgPool) {
     assert_eq!(s, StatusCode::NOT_FOUND);
 
     // Admins only.
-    let r = c
+    let pat = ferroacs_model::ids::UserId(pat);
+    users::create_token(&pool, pat, "t", "pat-token", None, &Authority::Standing)
+        .await
+        .unwrap();
+    let r = reqwest::Client::new()
         .delete(format!("{}/api/v1{path}", server.base))
-        .basic_auth("pat", Some("pat-password"))
+        .bearer_auth("pat-token")
         .send()
         .await
         .unwrap();
@@ -281,11 +280,14 @@ async fn give_access(pool: &PgPool, username: &str, secret: &str) {
 /// Whether the session and the token made by [`give_access`] still work.
 async fn has_access(pool: &PgPool, secret: &str) -> (bool, bool) {
     (
-        users::user_for_session(pool, secret)
+        users::user_for_session(pool, secret, false)
             .await
             .unwrap()
             .is_some(),
-        users::user_for_token(pool, secret).await.unwrap().is_some(),
+        users::user_for_token(pool, secret, false)
+            .await
+            .unwrap()
+            .is_some(),
     )
 }
 
@@ -304,7 +306,7 @@ async fn changing_a_link_revokes_sessions_and_tokens(pool: PgPool) {
         &server,
         Method::POST,
         "/users",
-        Some(json!({"username": "olga", "role": "operator", "password": "olga-password"})),
+        Some(json!({"username": "olga", "role": "operator"})),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
@@ -362,14 +364,7 @@ async fn changing_a_link_revokes_sessions_and_tokens(pool: PgPool) {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v["revoked"], all);
     assert_eq!(has_access(&pool, "olga-2").await, (false, false));
-    // The password still works, and other users keep their access.
-    let r = reqwest::Client::new()
-        .get(format!("{}/api/v1/whoami", server.base))
-        .basic_auth("olga", Some("olga-password"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::OK);
+    // Other users keep their access.
     assert_eq!(has_access(&pool, "bystander").await, (true, true));
 }
 
@@ -537,10 +532,8 @@ async fn cli_links_users(pool: PgPool) {
             "ferroacs",
             "--url",
             &server.base,
-            "--user",
-            "admin",
-            "--password",
-            "admin-pass",
+            "--token",
+            ADMIN_TOKEN,
             "--json",
         ];
         v.extend_from_slice(args);
@@ -562,7 +555,7 @@ async fn cli_links_users(pool: PgPool) {
         .unwrap()
         .to_string();
     let (_, hash) = users::by_username(&pool, "olga").await.unwrap().unwrap();
-    assert_eq!(hash, None, "the admin's password must not become olga's");
+    assert_eq!(hash, None);
     assert!(cli(&["user", "list"]).await.unwrap().contains("\"staff\""));
 
     cli(&[
@@ -645,8 +638,8 @@ async fn server_subcommands_bootstrap_and_recover(pool: PgPool) {
         assert!(!success && err.contains(expected), "{args:?}: {err}");
     };
 
-    // A new user has no password, which the command points out; the first one also takes
-    // the place of the bootstrap admin.
+    // A user without an identity can be made, to be linked later. Nothing warns that they
+    // have no password: nobody has one.
     let (success, out, err) = server_cli(
         &pool,
         &one,
@@ -662,10 +655,7 @@ async fn server_subcommands_bootstrap_and_recover(pool: PgPool) {
     .await;
     assert!(success, "{err}");
     assert_eq!(out.trim(), "created user carol (read_only)");
-    assert!(
-        err.contains("carol has no password") && err.contains("FERROACS_ADMIN_PASSWORD"),
-        "{err}"
-    );
+    assert!(!err.contains("password"), "{err}");
 
     // The only provider is implied.
     ok(
@@ -780,6 +770,22 @@ async fn server_subcommands_bootstrap_and_recover(pool: PgPool) {
     // `one` has no provider for bob's issuer, so the issuer is shown.
     assert_eq!(&row("bob")[2..5], ["read_only", PARTNERS_ISSUER, "sub-bob"]);
 
+    // Without [oidc] nobody could sign in as a new user, which the command points out.
+    let none = dir.join("none.toml");
+    std::fs::write(&none, "").unwrap();
+    let create = ["user", "create", "--username", "dave", "--role", "operator"];
+    let (success, out, err) = server_cli(&pool, &none, &create).await;
+    assert!(success, "{err}");
+    assert_eq!(out.trim(), "created user dave (operator)");
+    assert!(err.contains("dave has no password"), "{err}");
+    assert!(err.contains("PUT /api/v1/users/{id}"), "{err}");
+    // Only the first user takes the place of the bootstrap admin.
+    assert!(!err.contains("FERROACS_ADMIN_PASSWORD"), "{err}");
+    sqlx::query("DELETE FROM users WHERE username = 'dave'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
     // Tokens: capped, and stdout holds only the secret.
     let token = ["token", "create", "--username", "alice", "--expires"];
     fails(&one, &[&token[..], &["8d"]].concat(), "at most 7d").await;
@@ -860,54 +866,11 @@ async fn maintenance_deletes_expired_sessions_and_login_state(pool: PgPool) {
         assert_eq!(n, 1, "{table}");
     }
     assert!(
-        users::user_for_session(&pool, "current")
+        users::user_for_session(&pool, "current", false)
             .await
             .unwrap()
             .is_some()
     );
-}
-
-/// Fetches a page signed in with `session`. Rendering needs more stack than a debug test
-/// thread has, so the server runs on its own runtime.
-async fn render(pool: &PgPool, config: Config, path: &str, session: &str) -> String {
-    // `AppState::new` does this too, but the client below may be built before it runs.
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .thread_stack_size(8 * 1024 * 1024)
-        .enable_all()
-        .build()
-        .unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let url = format!("http://{}{path}", listener.local_addr().unwrap());
-    let options = pool.connect_options().as_ref().clone();
-    runtime.spawn(async move {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(2)
-            .connect_with(options)
-            .await
-            .unwrap();
-        let state = ferroacs_server::AppState::new(pool, config, "render-node".into());
-        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-        ferroacs_server::serve_state(state, listener, std::future::pending())
-            .await
-            .unwrap();
-    });
-    let page = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .unwrap()
-        .get(url)
-        .header("cookie", format!("ferroacs_ui={session}"))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .expect("the page must render completely");
-    runtime.shutdown_background();
-    page
 }
 
 /// The users page is rendered on the server, where server functions run inside the render.
@@ -922,24 +885,33 @@ async fn users_page_renders_linked_providers(pool: PgPool) {
     users::set_identity(&pool, admin.id, Some(&identity))
         .await
         .unwrap();
+    // A session from an IdP login, which counts with and without OIDC.
     let ttl = time::Duration::hours(1);
-    users::create_session(&pool, admin.id, "page-session", ttl, &Authority::Standing)
+    let idp = users::IdpSession {
+        issuer: STAFF_ISSUER,
+        sid: None,
+        subject: "sub-admin",
+        id_token: "unused",
+    };
+    users::create_idp_session(&pool, admin.id, "page-session", ttl, &identity, idp)
         .await
         .unwrap();
 
     let detail = format!("/users/{}", admin.id);
     for (config, configured) in [(config_with_oidc(), true), (common::config(), false)] {
-        let user_page = render(&pool, config.clone(), &detail, "page-session").await;
+        let user_page = common::render(&pool, config.clone(), &detail, "page-session").await;
         assert!(user_page.contains("Identity provider"), "{user_page}");
         assert!(user_page.contains("sub-admin"), "{user_page}");
         assert_eq!(user_page.contains("Contoso"), configured, "{user_page}");
 
-        let page = render(&pool, config, "/users", "page-session").await;
+        let page = common::render(&pool, config, "/users", "page-session").await;
         assert!(page.contains(&format!("href=\"{detail}\"")), "{page}");
         assert!(page.contains("sub-admin"), "{page}");
         // Without a configured provider the issuer stands in for the name.
         assert_eq!(page.contains("Contoso"), configured, "{page}");
         assert_eq!(page.contains("new-subject"), configured, "{page}");
+        // With OIDC nobody gets a password.
+        assert_eq!(page.contains("new-password"), !configured, "{page}");
         assert_eq!(page.contains(STAFF_ISSUER), !configured, "{page}");
     }
 }

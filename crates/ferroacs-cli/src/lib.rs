@@ -1,7 +1,10 @@
 //! `ferroacs` command-line client over the REST API (ADR-0014). FreeACS shell commands map to
 //! `ferroacs <noun> <verb>`, see design/PARITY.md §12.
 
+pub mod credentials;
+
 use std::fmt::Write as _;
+use std::io::{BufRead as _, IsTerminal as _};
 use std::path::PathBuf;
 
 use anyhow::{Context as _, bail};
@@ -19,14 +22,12 @@ pub struct Cli {
         global = true
     )]
     pub url: String,
-    /// API token (see `ferroacs token create`).
+    /// API token (see `ferroacs token create`); overrides a stored login.
     #[arg(long, env = "FERROACS_TOKEN", global = true, hide_env_values = true)]
     pub token: Option<String>,
-    /// Username for HTTP Basic (instead of a token).
-    #[arg(long, env = "FERROACS_USER", global = true)]
-    pub user: Option<String>,
-    #[arg(long, env = "FERROACS_PASSWORD", global = true, hide_env_values = true)]
-    pub password: Option<String>,
+    /// Where logins are stored [default: `$XDG_CONFIG_HOME/ferroacs/credentials.json`].
+    #[arg(long, env = "FERROACS_CREDENTIALS", global = true)]
+    pub credentials: Option<PathBuf>,
     /// Print raw JSON.
     #[arg(long, global = true)]
     pub json: bool,
@@ -36,6 +37,19 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
+    /// Sign in with a username and password. The password is sent once; the token that comes
+    /// back is stored for `--url` and used until it expires.
+    Login {
+        /// Asked for when left out.
+        #[arg(long, env = "FERROACS_USER")]
+        username: Option<String>,
+        /// Asked for when left out; prefer the prompt or the environment variable, which
+        /// other users of this machine cannot see.
+        #[arg(long, env = "FERROACS_PASSWORD", hide_env_values = true)]
+        password: Option<String>,
+    },
+    /// End the stored login for `--url`.
+    Logout,
     /// Server status (FreeACS `dbinfo`).
     Status,
     /// The authenticated user (FreeACS `userinfo`).
@@ -515,19 +529,12 @@ pub enum DefCmd {
 #[derive(Subcommand, Debug)]
 pub enum UserCmd {
     List,
-    /// Create a user. A password is required unless `--oidc-subject` is given.
+    /// Create a user. A server without OIDC needs a password unless `--oidc-subject` is
+    /// given; a server with OIDC takes none.
     Create {
         username: String,
-        #[arg(
-            long = "password",
-            value_name = "PASSWORD",
-            required_unless_present = "oidc_subject"
-        )]
-        new_password: Option<String>,
-        /// Takes the id of the global `--password` (HTTP Basic), so clap does not share one
-        /// value between it and the new user's password.
-        #[arg(id = "password", long = "auth-password", hide = true)]
-        auth_password: Option<String>,
+        #[arg(long)]
+        password: Option<String>,
         #[arg(long, default_value = "operator")]
         role: String,
         /// OIDC provider of `--oidc-subject`; optional when the server has only one.
@@ -589,8 +596,16 @@ pub enum TokenCmd {
 struct Api {
     base: String,
     http: reqwest::Client,
-    token: Option<String>,
-    basic: Option<(String, String)>,
+    auth: Auth,
+}
+
+/// What requests are authenticated with.
+enum Auth {
+    /// `--token` or `FERROACS_TOKEN`.
+    Given(String),
+    /// A stored login.
+    Stored(String),
+    None,
 }
 
 impl Api {
@@ -599,10 +614,9 @@ impl Api {
             m,
             format!("{}/api/v1{path}", self.base.trim_end_matches('/')),
         );
-        match (&self.token, &self.basic) {
-            (Some(t), _) => r.bearer_auth(t),
-            (None, Some((u, p))) => r.basic_auth(u, Some(p)),
-            (None, None) => r,
+        match &self.auth {
+            Auth::Given(t) | Auth::Stored(t) => r.bearer_auth(t),
+            Auth::None => r,
         }
     }
 
@@ -616,7 +630,15 @@ impl Api {
                 .get("error")
                 .and_then(Value::as_str)
                 .map_or_else(|| v.to_string(), str::to_owned);
-            bail!("{status}: {msg}");
+            let hint = match &self.auth {
+                _ if status != reqwest::StatusCode::UNAUTHORIZED => "",
+                Auth::Given(_) => "",
+                Auth::Stored(_) => {
+                    " (the stored login has expired or was revoked; run `ferroacs login` again)"
+                }
+                Auth::None => " (run `ferroacs login`, or pass --token)",
+            };
+            bail!("{status}: {msg}{hint}");
         }
         Ok(v)
     }
@@ -635,6 +657,97 @@ impl Api {
     async fn delete(&self, path: &str) -> anyhow::Result<Value> {
         self.send(self.req(reqwest::Method::DELETE, path)).await
     }
+}
+
+/// Asks on the terminal; fails when there is none to ask on.
+fn ask(what: &str, secret: bool) -> anyhow::Result<String> {
+    if !std::io::stdin().is_terminal() {
+        bail!(
+            "no {what} given: pass --{what} or set FERROACS_{}",
+            if secret { "PASSWORD" } else { "USER" }
+        );
+    }
+    if secret {
+        return Ok(rpassword::prompt_password("Password: ")?);
+    }
+    eprint!("Username: ");
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(line.trim().to_owned())
+}
+
+/// Revokes a stored login at the server.
+async fn end_login(api: &mut Api, login: &credentials::Login) -> anyhow::Result<()> {
+    api.auth = Auth::Stored(login.token.clone());
+    api.post("/logout", &json!({})).await?;
+    Ok(())
+}
+
+async fn log_in(
+    api: &mut Api,
+    path: &std::path::Path,
+    username: Option<String>,
+    password: Option<String>,
+) -> anyhow::Result<String> {
+    // Fails on an unreadable file before a token is issued that could not be stored.
+    let previous = credentials::get(path, &api.base)?;
+    let username = match username {
+        Some(u) => u,
+        None => ask("username", false)?,
+    };
+    let password = match password {
+        Some(p) => p,
+        None => ask("password", true)?,
+    };
+    api.auth = Auth::None;
+    let body = json!({"username": username, "password": password});
+    let request = api.req(reqwest::Method::POST, "/login/token").json(&body);
+    let response = request.send().await.context("request failed")?;
+    let status = response.status();
+    let v: Value = response.json().await.unwrap_or_default();
+    if !status.is_success() {
+        bail!(
+            "{status}: {}",
+            v["error"].as_str().unwrap_or("login failed")
+        );
+    }
+    let field = |name: &str| {
+        v[name]
+            .as_str()
+            .map(str::to_owned)
+            .with_context(|| format!("the server sent no {name}"))
+    };
+    let login = credentials::Login {
+        username: username.clone(),
+        token: field("token")?,
+        expires_at: field("expires_at")?,
+    };
+    credentials::set(path, &api.base, Some(login.clone()))?;
+    if let Some(previous) = previous
+        && let Err(e) = end_login(api, &previous).await
+    {
+        eprintln!("warning: the previous login was not revoked: {e:#}");
+    }
+    Ok(format!(
+        "logged in to {} as {username} until {}",
+        api.base, login.expires_at
+    ))
+}
+
+async fn log_out(api: &mut Api, path: &std::path::Path) -> anyhow::Result<String> {
+    let Some(login) = credentials::get(path, &api.base)? else {
+        return Ok(format!("not logged in to {}", api.base));
+    };
+    let revoked = end_login(api, &login).await;
+    // Forgotten here whatever the server says.
+    credentials::set(path, &api.base, None)?;
+    revoked.with_context(|| {
+        format!(
+            "the stored login was removed, but the server did not revoke it; it expires at {}",
+            login.expires_at
+        )
+    })?;
+    Ok(format!("logged out of {}", api.base))
 }
 
 /// Encodes a value for a URL path segment.
@@ -726,16 +839,35 @@ fn parse_kv_pairs(items: &[String]) -> anyhow::Result<serde_json::Map<String, Va
 #[allow(clippy::too_many_lines)]
 pub async fn run(cli: Cli) -> anyhow::Result<String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let api = Api {
+    let mut api = Api {
         base: cli.url.clone(),
         http: reqwest::Client::builder().build()?,
-        token: cli.token.clone(),
-        basic: cli
-            .user
-            .clone()
-            .map(|u| (u, cli.password.clone().unwrap_or_default())),
+        auth: Auth::None,
+    };
+    let path = cli
+        .credentials
+        .or_else(|| credentials::default_path(|name| std::env::var(name).ok()));
+    let given = cli.token.filter(|t| !t.is_empty());
+    match cli.cmd {
+        Cmd::Login { username, password } => {
+            let path = path.context("no place to store the login: pass --credentials")?;
+            return log_in(&mut api, &path, username, password).await;
+        }
+        Cmd::Logout => {
+            let path = path.context("no place logins are stored: pass --credentials")?;
+            return log_out(&mut api, &path).await;
+        }
+        _ => {}
+    }
+    api.auth = match (given, path) {
+        (Some(token), _) => Auth::Given(token),
+        (None, Some(path)) => credentials::get(&path, &api.base)?
+            .map_or(Auth::None, |login| Auth::Stored(login.token)),
+        (None, None) => Auth::None,
     };
     let v = match cli.cmd {
+        // Handled above: they work on the stored logins.
+        Cmd::Login { .. } | Cmd::Logout => Value::Null,
         Cmd::Status => api.get("/status").await?,
         Cmd::Whoami => api.get("/whoami").await?,
         Cmd::UnitType(c) => match c {
@@ -1076,9 +1208,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<String> {
         Cmd::Trigger(c) => def(&api, "triggers", c).await?,
         Cmd::User(c) => match c {
             UserCmd::List => api.get("/users").await?,
-            UserCmd::Create { username, new_password, role, provider, oidc_subject, auth_password: _ } => {
+            UserCmd::Create { username, password, role, provider, oidc_subject } => {
                 let oidc = oidc_subject.map(|subject| json!({"provider": provider, "subject": subject}));
-                api.post("/users", &json!({"username": username, "password": new_password, "role": role, "oidc": oidc})).await?
+                api.post("/users", &json!({"username": username, "password": password, "role": role, "oidc": oidc})).await?
             }
             UserCmd::SetSubject { id, provider, oidc_subject } => {
                 let body = json!({"provider": provider, "subject": oidc_subject});
@@ -1131,56 +1263,26 @@ mod tests {
     /// `user create --password` shares its name with the global Basic auth password: neither
     /// may stand in for the other.
     #[test]
-    fn new_user_password_and_basic_auth_password_are_separate() {
-        let passwords = |args: &[&str]| {
-            let cli = Cli::try_parse_from(["ferroacs"].iter().chain(args)).unwrap();
-            match cli.cmd {
-                Cmd::User(UserCmd::Create { new_password, .. }) => (cli.password, new_password),
-                other => panic!("{other:?}"),
-            }
-        };
-        let some = |s: &str| Some(s.to_owned());
-        let auth = ["--user", "admin", "--password", "admin-pw"];
-        let linked = [
-            "user",
-            "create",
-            "bob",
-            "--provider",
-            "p",
-            "--oidc-subject",
-            "s",
-        ];
-        assert_eq!(
-            passwords(&[&auth[..], &linked].concat()),
-            (some("admin-pw"), None)
-        );
-        let with_password = ["user", "create", "bob", "--password", "bobs-pw"];
-        assert_eq!(passwords(&with_password).1, some("bobs-pw"));
-        assert_eq!(
-            passwords(&[&auth[..], &with_password].concat()),
-            (some("admin-pw"), some("bobs-pw"))
-        );
-        // The global flag still works after other subcommands.
-        let cli = Cli::try_parse_from(["ferroacs", "user", "list", "--password", "x"]).unwrap();
-        assert_eq!(cli.password, some("x"));
-        for incomplete in [
-            &["user", "create", "bob"][..],
-            &["--password", "admin-pw", "user", "create", "bob"],
-            &[
-                "user",
-                "create",
-                "bob",
-                "--password",
-                "p",
-                "--provider",
-                "p",
-            ],
+    fn credentials_are_not_global_flags() {
+        let parse = |args: &[&str]| Cli::try_parse_from(["ferroacs"].iter().chain(args));
+        // Only `login` and `user create` take a password.
+        for gone in [
+            &["--user", "admin", "status"][..],
+            &["status", "--password", "x"],
         ] {
-            assert!(
-                Cli::try_parse_from(["ferroacs"].iter().chain(incomplete)).is_err(),
-                "{incomplete:?}"
-            );
+            assert!(parse(gone).is_err(), "{gone:?}");
         }
+        let Cmd::User(UserCmd::Create { password, .. }) =
+            parse(&["user", "create", "bob", "--password", "bobs-pw"])
+                .unwrap()
+                .cmd
+        else {
+            panic!("user create");
+        };
+        assert_eq!(password.as_deref(), Some("bobs-pw"));
+        // Whether a password is needed depends on the server.
+        assert!(parse(&["user", "create", "bob"]).is_ok());
+        assert!(parse(&["user", "create", "bob", "--provider", "p"]).is_err());
     }
 
     #[test]

@@ -6,6 +6,8 @@ use sqlx::PgPool;
 
 use crate::config::Config;
 use crate::memo::UnitTypeMemo;
+use crate::oidc::Providers;
+use crate::oidc::cache::CachePolicy;
 
 #[derive(Clone)]
 pub struct AppState(pub Arc<Inner>);
@@ -20,6 +22,8 @@ pub struct Inner {
     pub http: reqwest::Client,
     /// The STUN socket, once bound; UDP connection requests are sent from it (cr.rs).
     pub stun_socket: std::sync::OnceLock<Arc<tokio::net::UdpSocket>>,
+    /// The configured OIDC providers; `None` without `[oidc]`.
+    pub oidc: Option<Arc<crate::oidc::Providers>>,
     /// Leptos options for the UI.
     #[cfg(feature = "ui")]
     pub leptos: leptos::config::LeptosOptions,
@@ -37,14 +41,20 @@ impl std::ops::Deref for AppState {
 }
 
 impl AppState {
-    pub fn new(pool: PgPool, config: Config, node_id: String) -> Self {
+    pub fn new(pool: PgPool, config: Config, node_id: String) -> anyhow::Result<Self> {
         // TLS for outgoing HTTPS (webhooks, https connection-request URLs); idempotent.
         let _ = rustls::crypto::ring::default_provider().install_default();
         // Metrics recorder before anything records (idempotent, process-wide).
         crate::metrics::install();
-        Self(Arc::new(Inner {
+        let oidc = config
+            .oidc
+            .as_ref()
+            .map(|c| Providers::new(c, CachePolicy::default()).map(Arc::new))
+            .transpose()?;
+        Ok(Self(Arc::new(Inner {
             pool,
             node_id,
+            oidc,
             unit_types: UnitTypeMemo::default(),
             rules: crate::rules::RulesMemo::default(),
             http: reqwest::Client::builder()
@@ -61,7 +71,7 @@ impl AppState {
                 .site_pkg_dir("pkg")
                 .build(),
             config,
-        }))
+        })))
     }
 }
 

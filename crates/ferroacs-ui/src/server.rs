@@ -16,6 +16,30 @@ pub struct Ctx {
     pub secure_cookies: bool,
     /// Configured OIDC providers, in file order; empty without `[oidc]`.
     pub providers: std::sync::Arc<[ferroacs_model::api::ProviderInfo]>,
+    /// Set when OIDC is on: people sign in through a provider, and there are no passwords.
+    pub oidc: Option<std::sync::Arc<dyn Oidc>>,
+}
+
+/// What the UI asks of the server's OIDC providers.
+#[cfg(feature = "ssr")]
+pub trait Oidc: Send + Sync {
+    /// The providers offered for UI login, in file order.
+    fn login_providers(&self) -> Vec<LoginProvider>;
+    /// Where to send the browser to end the session at the IdP, if its provider offers that.
+    fn logout_url(
+        &self,
+        issuer: String,
+        id_token: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>;
+}
+
+/// An OIDC provider as the sign-in page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginProvider {
+    pub id: String,
+    pub display_name: String,
+    /// Whether the server can currently reach it.
+    pub available: bool,
 }
 
 #[cfg(feature = "ssr")]
@@ -46,11 +70,14 @@ mod ssr {
 
     /// The pool and the logged-in principal, or an "unauthenticated" error.
     pub async fn auth() -> Result<(sqlx::PgPool, Principal), ServerFnError> {
-        let pool = expect_context::<super::Ctx>().pool;
+        // Context is read before the first await: it is gone afterwards during server
+        // rendering.
+        let ctx = expect_context::<super::Ctx>();
+        let (pool, idp_only) = (ctx.pool, ctx.oidc.is_some());
         let secret = session()
             .await?
             .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
-        let id = users::user_for_session(&pool, &secret)
+        let id = users::user_for_session(&pool, &secret, idp_only)
             .await
             .map_err(err)?
             .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
@@ -77,10 +104,25 @@ pub async fn whoami() -> Result<Option<User>, ServerFnError> {
     }
 }
 
+/// How people sign in: `None` for username and password, else through one of these OIDC
+/// providers.
+#[server(prefix = "/ui-fn")]
+pub async fn auth_config() -> Result<Option<Vec<LoginProvider>>, ServerFnError> {
+    Ok(expect_context::<Ctx>()
+        .oidc
+        .map(|oidc| oidc.login_providers()))
+}
+
 #[server(prefix = "/ui-fn")]
 pub async fn login(username: String, password: String) -> Result<User, ServerFnError> {
     use argon2::password_hash::{PasswordHash, PasswordVerifier};
-    let pool = expect_context::<Ctx>().pool;
+    let ctx = expect_context::<Ctx>();
+    if ctx.oidc.is_some() {
+        return Err(ServerFnError::new(
+            "Password login is disabled; sign in through your identity provider",
+        ));
+    }
+    let pool = ctx.pool;
     let bad = || ServerFnError::new("Invalid username or password");
     let (user, hash) = ferroacs_storage::users::by_username(&pool, &username)
         .await
@@ -128,16 +170,19 @@ pub async fn login(username: String, password: String) -> Result<User, ServerFnE
     Ok(user)
 }
 
+/// Ends the session. Returns the identity provider's logout URL when the session came from
+/// one that offers it; the browser goes there to sign out of it too.
 #[server(prefix = "/ui-fn")]
-pub async fn logout() -> Result<(), ServerFnError> {
+pub async fn logout() -> Result<Option<String>, ServerFnError> {
     let ctx = expect_context::<Ctx>();
-    let pool = ctx.pool;
+    // Context is read before the first await.
+    let resp = expect_context::<leptos_axum::ResponseOptions>();
+    let mut ended = None;
     if let Some(s) = ssr::session().await? {
-        ferroacs_storage::users::delete_session(&pool, &s)
+        ended = ferroacs_storage::users::delete_session(&ctx.pool, &s)
             .await
             .map_err(err)?;
     }
-    let resp = expect_context::<leptos_axum::ResponseOptions>();
     let secure = if ctx.secure_cookies { "; Secure" } else { "" };
     if let Ok(v) = axum::http::HeaderValue::from_str(&format!(
         "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}",
@@ -145,7 +190,10 @@ pub async fn logout() -> Result<(), ServerFnError> {
     )) {
         resp.insert_header(axum::http::header::SET_COOKIE, v);
     }
-    Ok(())
+    Ok(match (ctx.oidc, ended) {
+        (Some(oidc), Some(idp)) => oidc.logout_url(idp.issuer, idp.id_token).await,
+        _ => None,
+    })
 }
 
 // ---- dashboard & reports ----------------------------------------------------------------
@@ -834,6 +882,8 @@ pub struct UserRow {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UserList {
+    /// Whether users get passwords; not while OIDC is on.
+    pub passwords: bool,
     /// Providers users can be linked to: `(id, display name)`.
     pub providers: Vec<(String, String)>,
     pub users: Vec<UserRow>,
@@ -891,7 +941,8 @@ fn provider_choices(providers: &[ferroacs_model::api::ProviderInfo]) -> Vec<(Str
 #[server(prefix = "/ui-fn")]
 pub async fn users() -> Result<UserList, ServerFnError> {
     // Context is read before the first await: it is gone afterwards during server rendering.
-    let providers = expect_context::<Ctx>().providers;
+    let ctx = expect_context::<Ctx>();
+    let (passwords, providers) = (ctx.oidc.is_none(), ctx.providers);
     let (pool, p) = auth().await?;
     if !p.is_admin() {
         return Err(deny());
@@ -904,6 +955,7 @@ pub async fn users() -> Result<UserList, ServerFnError> {
         out.push(user_row(&pool, &providers, u, identity).await?);
     }
     Ok(UserList {
+        passwords,
         providers: provider_choices(&providers),
         users: out,
     })
@@ -947,7 +999,8 @@ fn identity(
     })
 }
 
-/// Creates a user. An empty `subject` means not linked to an IdP, which requires a password.
+/// Creates a user. An empty `subject` means not linked to an IdP. Without OIDC such a user
+/// requires a password; with OIDC nobody has one.
 #[server(prefix = "/ui-fn")]
 pub async fn create_user(
     username: String,
@@ -957,15 +1010,21 @@ pub async fn create_user(
     subject: String,
 ) -> Result<(), ServerFnError> {
     use argon2::password_hash::{PasswordHasher, SaltString};
-    let providers = expect_context::<Ctx>().providers;
+    let ctx = expect_context::<Ctx>();
+    let (oidc, providers) = (ctx.oidc.is_some(), ctx.providers);
     let (pool, p) = auth().await?;
     if !p.is_admin() {
         return Err(deny());
     }
+    if oidc && !password.is_empty() {
+        return Err(ServerFnError::new(
+            "Passwords are disabled; users sign in through an identity provider",
+        ));
+    }
     let identity = (!subject.is_empty())
         .then(|| identity(&providers, &provider, subject))
         .transpose()?;
-    let hash = if password.is_empty() && identity.is_some() {
+    let hash = if oidc || (password.is_empty() && identity.is_some()) {
         None
     } else {
         if password.len() < 8 {

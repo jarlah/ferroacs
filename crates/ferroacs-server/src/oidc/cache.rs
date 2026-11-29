@@ -1,8 +1,9 @@
 //! One provider's discovery document and JWKS (design/OIDC.md §2).
 //!
-//! Refreshed on demand: hourly in the background, and for an unknown `kid`, which waits for
-//! the fetch, at most once per 30 s. While an IdP is down the last good keys stay in use, and a provider that was never reached is
-//! unavailable and retried with backoff. Every node keeps its own cache.
+//! A background task fetches both at startup, again hourly and, with backoff, after a
+//! failure; requests do the same when they need to. An unknown `kid` waits for a fetch, at
+//! most once per 30 s. While an IdP is down the last good keys stay in use, and a provider
+//! that was never reached is unavailable. Every node keeps its own cache.
 
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -62,6 +63,8 @@ pub struct Metadata {
     /// RFC 9207.
     #[serde(default)]
     pub authorization_response_iss_parameter_supported: bool,
+    /// How clients may authenticate at the token endpoint; `client_secret_basic` when absent.
+    pub token_endpoint_auth_methods_supported: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,8 +103,11 @@ struct Inner {
     id: ProviderId,
     issuer: String,
     discovery: String,
-    /// Set when `discovery_url` is plain HTTP: its origin may serve the keys too (dev only).
+    /// Set when `discovery_url` is plain HTTP: its origin may serve the keys and endpoints
+    /// too (dev only).
     insecure_origin: Option<Url>,
+    /// UI login needs the authorization and token endpoints.
+    login: bool,
     http: reqwest::Client,
     policy: CachePolicy,
     state: RwLock<State>,
@@ -129,6 +135,15 @@ pub fn http_client() -> reqwest::Result<reqwest::Client> {
         .build()
 }
 
+/// An HTTP client for token requests, which carry secrets: no redirect is followed.
+pub fn token_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
 impl DiscoveryCache {
     pub fn new(
         id: ProviderId,
@@ -147,6 +162,7 @@ impl DiscoveryCache {
                 issuer: config.issuer.clone(),
                 discovery: config.discovery_endpoint(),
                 insecure_origin,
+                login: config.ui.is_some(),
                 http,
                 policy,
                 state: RwLock::default(),
@@ -161,6 +177,25 @@ impl DiscoveryCache {
             up: s.fetched.is_some(),
             last_error: s.last_error.clone(),
             last_jwks_refresh: s.fetched.as_ref().map(|f| f.wall),
+        }
+    }
+
+    /// Fetches if that is due: never reached, out of date, or the last attempt failed. The
+    /// rate limits of [`CachePolicy`] still apply.
+    pub async fn maintain(&self) {
+        let due = {
+            let s = self.inner.read();
+            s.failures > 0
+                || s.fetched
+                    .as_ref()
+                    .is_none_or(|f| f.at.elapsed() >= self.inner.policy.max_age)
+        };
+        // Taken: someone else is already fetching.
+        if due
+            && let Ok(guard) = Arc::clone(&self.gate).try_lock_owned()
+            && let Some(task) = self.start_refresh(guard)
+        {
+            self.inner.join(task).await;
         }
     }
 
@@ -191,10 +226,8 @@ impl DiscoveryCache {
             return cached;
         }
         let guard = Arc::clone(&self.gate).lock_owned().await;
-        if let Some(task) = self.start_refresh(guard)
-            && let Err(e) = task.await
-        {
-            tracing::error!(provider = %self.inner.id, error = %e, "OIDC discovery task failed");
+        if let Some(task) = self.start_refresh(guard) {
+            self.inner.join(task).await;
         }
         self.inner.read().fetched.clone()
     }
@@ -219,6 +252,12 @@ impl Inner {
 
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, State> {
         self.state.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn join(&self, task: JoinHandle<()>) {
+        if let Err(e) = task.await {
+            tracing::error!(provider = %self.id, error = %e, "OIDC discovery task failed");
+        }
     }
 
     /// Rate limits. Only meaningful while holding the gate.
@@ -274,22 +313,36 @@ impl Inner {
             metadata.issuer,
             self.issuer
         );
-        self.check_transport(&metadata.jwks_uri)?;
+        self.check_transport("jwks_uri", &metadata.jwks_uri)?;
+        if self.login {
+            for (name, url) in [
+                ("authorization_endpoint", &metadata.authorization_endpoint),
+                ("token_endpoint", &metadata.token_endpoint),
+            ] {
+                let url = url
+                    .as_deref()
+                    .with_context(|| format!("discovery document has no {name}"))?;
+                self.check_transport(name, url)?;
+            }
+            if let Some(url) = &metadata.end_session_endpoint {
+                self.check_transport("end_session_endpoint", url)?;
+            }
+        }
         let keys =
             KeySet::from_json(&self.get_json(&metadata.jwks_uri).await?).context("invalid JWKS")?;
         anyhow::ensure!(!keys.is_empty(), "JWKS has no usable signing keys");
         Ok((metadata, keys))
     }
 
-    fn check_transport(&self, url: &str) -> anyhow::Result<()> {
-        let parsed = Url::parse(url).with_context(|| format!("invalid jwks_uri {url:?}"))?;
+    fn check_transport(&self, name: &str, url: &str) -> anyhow::Result<()> {
+        let parsed = Url::parse(url).with_context(|| format!("invalid {name} {url:?}"))?;
         let dev = self
             .insecure_origin
             .as_ref()
             .is_some_and(|o| o.origin() == parsed.origin());
         anyhow::ensure!(
             is_secure_transport(&parsed) || dev,
-            "jwks_uri {url} does not use https"
+            "{name} {url} does not use https"
         );
         Ok(())
     }

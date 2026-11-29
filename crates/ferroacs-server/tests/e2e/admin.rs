@@ -32,7 +32,7 @@ impl Api {
         let base = format!("{}/api/v1", server.base);
         let tok: Value = c
             .post(format!("{base}/tokens"))
-            .basic_auth("admin", Some("admin-pass"))
+            .bearer_auth(common::login_token(&server.base, "admin", "admin-pass").await)
             .json(&json!({"name": "admin-test"}))
             .send()
             .await

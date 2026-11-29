@@ -36,6 +36,8 @@ Install:
 | `just check` | Format check, native + `wasm32` clippy (`-D warnings`), workspace `nextest` with coverage, `sqlx prepare --check`, `cargo deny check` |
 | `just coverage` | Tests with coverage; fails below the line coverage set in [`scripts/coverage.sh`](scripts/coverage.sh). `just coverage --html` writes a report to `target/llvm-cov/html` |
 | `just prepare` | Refresh `.sqlx/` offline query metadata after editing SQL or migrations |
+| `just oidc-up` | The compose stack with OIDC login against a development Keycloak ([`config/docker-oidc.toml`](config/docker-oidc.toml); `just oidc-down` stops it) |
+| `just e2e-oidc` | Start Keycloak in docker and run the OIDC tests against it |
 | `just interop` | Run live interoperability tests against SimulaTR69 (CWMP) and OB-USP-Agent (USP WS & MQTT 5) |
 | `just loadtest` | Run the 1M-device sustained + 10× burst benchmark ([`design/PERFORMANCE.md`](design/PERFORMANCE.md)) |
 

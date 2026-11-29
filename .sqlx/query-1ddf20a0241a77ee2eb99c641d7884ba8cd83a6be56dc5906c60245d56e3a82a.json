@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET oidc_issuer = $2, oidc_subject = $3\n         WHERE username = $1 AND oidc_subject IS NULL AND username <> 'admin'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1ddf20a0241a77ee2eb99c641d7884ba8cd83a6be56dc5906c60245d56e3a82a"
+}

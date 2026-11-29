@@ -14,6 +14,8 @@ mod cr;
 mod cwmp;
 mod identity;
 mod jobs;
+mod oidc;
+mod oidc_flow;
 mod ops;
 mod syslog;
 mod tls;

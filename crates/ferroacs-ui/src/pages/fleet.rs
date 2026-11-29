@@ -606,7 +606,11 @@ pub fn UsersPage() -> impl IntoView {
             let pr = chosen_provider(provider, &providers);
             leptos::task::spawn_local(async move { match create_user(u, p, r, pr, s).await { Ok(()) => { toast.ok("User created"); for field in [uname, pass, subject] { field.set(String::new()); } list.refetch(); } Err(e) => toast.error(msg(&e)) } }); }>
             <div class="field"><label>"Username"</label><input class="input" prop:value=move || uname.get() on:input=move |e| uname.set(event_target_value(&e))/></div>
-            <div class="field"><label>"Password"</label><input class="input" type="password" prop:value=move || pass.get() on:input=move |e| pass.set(event_target_value(&e))/></div>
+            <Transition>
+                {move || list.get().and_then(Result::ok).filter(|l| l.passwords).map(|_| view! {
+                    <div class="field"><label for="new-password">"Password"</label><input id="new-password" class="input" type="password" prop:value=move || pass.get() on:input=move |e| pass.set(event_target_value(&e))/></div>
+                })}
+            </Transition>
             <div class="field"><label>"Role"</label><select class="input" on:change=move |e| role.set(event_target_value(&e))>
                 <option value="operator">"Operator"</option><option value="read_only">"Read-only"</option><option value="admin">"Admin"</option></select></div>
             <Transition>
@@ -621,7 +625,7 @@ pub fn UsersPage() -> impl IntoView {
             <div class="field" style="justify-content:flex-end"><button class="btn primary" type="submit"><Icon name="plus"/>"Add user"</button></div>
         </form>
         <Transition fallback=|| view! { <div class="card"><Loading/></div> }>
-            {move || view_result(list.get(), |UserList { providers, users: rows }| {
+            {move || view_result(list.get(), |UserList { providers, users: rows, .. }| {
                 // The column also shows links left over from providers that are gone.
                 let identities = !providers.is_empty() || rows.iter().any(|r| r.identity.is_some());
                 let ts: Vec<(i64, String)> = types.get().and_then(Result::ok).unwrap_or_default().into_iter().map(|t| (t.unit_type.id.get(), t.unit_type.name.to_string())).collect();

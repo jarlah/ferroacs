@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ui_sessions (id_hash, user_id, expires_at, oidc_issuer, oidc_sid, oidc_subject, id_token)\n         VALUES ($1, $2, now() + make_interval(secs => $3), $4, $5, $6, $7)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Float8",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c30c675602c8c8a52b7b5d84bb3aa147bb31a389ae9e508b0f056116c9e80242"
+}

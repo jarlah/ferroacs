@@ -2,6 +2,7 @@
 # (user `admin`, password from FERROACS_ADMIN_PASSWORD below). CPEs: http://<host>:8080/cwmp
 # with digest credentials acs/acs (config/docker.toml). USP agents: ws://<host>:8080/usp or MQTT.
 # Host ports can be changed without editing this file, e.g. `FERROACS_HTTP_PORT=8090 docker compose up -d`.
+# OIDC login against a development Keycloak: `just oidc-up` (config/docker-oidc.toml).
 services:
   db:
     image: timescale/timescaledb:latest-pg17
@@ -36,11 +37,34 @@ services:
       # Change both for anything beyond a local trial.
       FERROACS_SECRET_KEY: change-me-to-a-long-random-string
       FERROACS_ADMIN_PASSWORD: admin-password
+      # Read only with config/docker-oidc.toml: the secrets of the development realms.
+      FERROACS_OIDC_STAFF_CLIENT_SECRET: ferroacs-ui-secret
+      FERROACS_OIDC_PARTNERS_CLIENT_SECRET: ferroacs-ui-secret
+    volumes:
+      - ${FERROACS_CONFIG_FILE:-./config/docker.toml}:/app/ferroacs.toml:ro
     ports:
       - "${FERROACS_HTTP_PORT:-8080}:8080"
       - "${FERROACS_STUN_PORT:-3478}:3478/udp"
       - "${FERROACS_SYSLOG_PORT:-514}:5514/udp"
     restart: unless-stopped
+
+  # Development IdP with the realms `ferroacs` and `partners` (design/OIDC.md §9). Admin
+  # console: http://localhost:8180 (admin / admin). Never use it for anything real.
+  keycloak:
+    profiles: [oidc]
+    image: quay.io/keycloak/keycloak:26.0
+    command: start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      # Browsers use this URL; containers may use http://keycloak:8080.
+      KC_HOSTNAME: http://localhost:${FERROACS_KEYCLOAK_PORT:-8180}
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    volumes:
+      - ./docker/keycloak/ferroacs-realm.json:/opt/keycloak/data/import/ferroacs-realm.json:ro
+      - ./docker/keycloak/partners-realm.json:/opt/keycloak/data/import/partners-realm.json:ro
+    ports:
+      - "127.0.0.1:${FERROACS_KEYCLOAK_PORT:-8180}:8080"
 
 volumes:
   db:

@@ -1,0 +1,68 @@
+# config/docker.toml plus OIDC login against the development Keycloak: `just oidc-up`, then
+# open http://localhost:8080 and sign in as alice/alice (admin), oscar/oscar (operator) or
+# rita/rita (read-only); paula/paula goes through "Partner login". Password login is off. The
+# client secrets come from FERROACS_OIDC_<ID>_CLIENT_SECRET, see docker-compose.yml.
+listen = "0.0.0.0:8080"
+public_url = "http://localhost:8080"
+ui_site_root = "/app/site"
+spool_dir = "/app/spool"
+workers = true
+
+[cwmp]
+auth = "digest"
+username = "acs"
+password = "acs"
+
+[provisioning]
+registration = "discovery"
+
+[stun]
+enabled = true
+listen = "0.0.0.0:3478"
+
+[syslog]
+enabled = true
+listen = "0.0.0.0:5514"
+
+[usp]
+endpoint_id = "proto::ferroacs"
+websocket = true
+
+[usp.mqtt]
+host = "mosquitto"
+port = 1883
+topic = "usp/controller/ferroacs"
+
+# The browser reaches Keycloak at localhost:8180, the server at keycloak:8080, hence
+# `discovery_url`. Change the ports together with FERROACS_KEYCLOAK_PORT / FERROACS_HTTP_PORT
+# and the redirect URIs in docker/keycloak/.
+[oidc.providers.staff]
+display_name = "Contoso"
+issuer = "http://localhost:8180/realms/ferroacs"
+discovery_url = "http://keycloak:8080/realms/ferroacs/.well-known/openid-configuration"
+
+[oidc.providers.staff.ui]
+client_id = "ferroacs-ui"
+
+[oidc.providers.staff.provisioning]
+jit = true
+
+[oidc.providers.staff.role_map]
+admin = ["ferroacs-admins"]
+operator = ["ferroacs-operators"]
+read_only = ["ferroacs-readers"]
+
+[oidc.providers.partners]
+display_name = "Partner login"
+issuer = "http://localhost:8180/realms/partners"
+discovery_url = "http://keycloak:8080/realms/partners/.well-known/openid-configuration"
+username_prefix = "partner-"
+
+[oidc.providers.partners.ui]
+client_id = "ferroacs-ui"
+
+[oidc.providers.partners.provisioning]
+jit = true
+
+[oidc.providers.partners.role_map]
+read_only = ["ferroacs-readers"]

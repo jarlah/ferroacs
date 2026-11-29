@@ -430,6 +430,84 @@ pub struct ProviderInfo {
     pub issuer: String,
 }
 
+/// Why an OIDC login did not end in a session. The sign-in page gets the code in its
+/// `error` query parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginFailure {
+    ProviderUnavailable,
+    ProviderMismatch,
+    InvalidState,
+    AccessDenied,
+    IdpError,
+    LoginFailed,
+    NotProvisioned,
+    NoRole,
+    UsernameTaken,
+    InvalidUsername,
+}
+
+impl LoginFailure {
+    pub const ALL: [Self; 10] = [
+        Self::ProviderUnavailable,
+        Self::ProviderMismatch,
+        Self::InvalidState,
+        Self::AccessDenied,
+        Self::IdpError,
+        Self::LoginFailed,
+        Self::NotProvisioned,
+        Self::NoRole,
+        Self::UsernameTaken,
+        Self::InvalidUsername,
+    ];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ProviderUnavailable => "provider_unavailable",
+            Self::ProviderMismatch => "provider_mismatch",
+            Self::InvalidState => "invalid_state",
+            Self::AccessDenied => "access_denied",
+            Self::IdpError => "idp_error",
+            Self::LoginFailed => "login_failed",
+            Self::NotProvisioned => "not_provisioned",
+            Self::NoRole => "no_role",
+            Self::UsernameTaken => "username_taken",
+            Self::InvalidUsername => "invalid_username",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.code() == code)
+    }
+
+    /// What the person signing in is told.
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::ProviderUnavailable => {
+                "The identity provider is not available. Try again in a moment."
+            }
+            Self::ProviderMismatch => {
+                "The answer came from another identity provider than the one you started with."
+            }
+            Self::InvalidState => {
+                "The sign-in expired or was started in another browser. Please try again."
+            }
+            Self::AccessDenied => "The identity provider did not grant access.",
+            Self::IdpError => "The identity provider reported an error.",
+            Self::LoginFailed => "Sign-in failed. Please try again.",
+            Self::NotProvisioned => "Not provisioned in ferroacs; ask an administrator.",
+            Self::NoRole => {
+                "Your account has no role in ferroacs; ask an administrator for access."
+            }
+            Self::UsernameTaken => {
+                "Your username belongs to another ferroacs account; ask an administrator."
+            }
+            Self::InvalidUsername => {
+                "Your username cannot be used in ferroacs; ask an administrator."
+            }
+        }
+    }
+}
+
 /// What changing a user's identity took away.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revoked {
