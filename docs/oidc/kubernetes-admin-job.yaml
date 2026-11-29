@@ -1,0 +1,48 @@
+# A one-off `ferroacs-server` administration command, for clusters where `kubectl exec` is not
+# allowed. See recovery.md. Set the four things marked CHANGE.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ferroacs-admin
+spec:
+  # A command that failed should be read about, not repeated.
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  # Removes the Job and its log after an hour, if nobody did.
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: ferroacs-admin
+          image: ghcr.io/jarlah/ferroacs:CHANGE # the version your server runs
+          args:
+            - ferroacs-server
+            - user
+            - list
+            # For example, instead of `user list`:
+            # - token
+            # - create
+            # - --username=alice
+            # - --expires=1h
+          env:
+            - name: FERROACS_CONFIG
+              value: /etc/ferroacs/ferroacs.toml
+            - name: FERROACS_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ferroacs # CHANGE: the Secret your server reads
+                  key: database-url
+          volumeMounts:
+            - name: config
+              mountPath: /etc/ferroacs
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: config
+          configMap:
+            name: ferroacs # CHANGE: the ConfigMap with your server's ferroacs.toml

@@ -233,8 +233,10 @@ unit_type = "HGW-1000"                   # by name
 profile = "default"                      # optional: only this profile
 ```
 
-All settings are described in [`design/OIDC.md`](design/OIDC.md). `just oidc-up` starts the compose
-stack with a mock identity provider.
+Setup guides for Keycloak, Entra ID, Auth0, Okta and Google, [recovery](docs/oidc/recovery.md) and
+[upgrade notes](docs/oidc/upgrading.md) are in [`docs/oidc/`](docs/oidc/README.md); all settings
+are described in [`design/OIDC.md`](design/OIDC.md). `just oidc-up` starts the compose stack with
+a mock identity provider.
 
 For **scale-out**, run N nodes with the same `secret_key` behind an L4/L7 load balancer. Background
 workers (jobs, connection-request queue, triggers, maintenance) coordinate through PostgreSQL leases
