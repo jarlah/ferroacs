@@ -1,7 +1,8 @@
 //! Singleton maintenance worker (one node at a time, via a lease):
 //! - hourly device/group count snapshots for the reports (FreeACS unit and group reports);
 //! - retention for installs without the TimescaleDB TSL, where no retention policy jobs exist
-//!   (`drop_chunks` is in the Apache edition, so the same periods apply everywhere).
+//!   (`drop_chunks` is in the Apache edition, so the same periods apply everywhere);
+//! - deleting expired UI sessions and OIDC login state.
 
 use std::time::Duration;
 
@@ -54,6 +55,13 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<Report> {
             );
         }
     }
+    report.auth_rows_deleted = maintenance::delete_expired_auth_rows(&state.pool).await?;
+    if report.auth_rows_deleted > 0 {
+        tracing::debug!(
+            rows = report.auth_rows_deleted,
+            "deleted expired sessions and OIDC state"
+        );
+    }
     report.jobs_deleted =
         maintenance::delete_old_jobs(&state.pool, state.config.job_retention_days).await?;
     if report.jobs_deleted > 0 {
@@ -67,6 +75,7 @@ pub struct Report {
     pub snapshot: Option<(u64, u64)>,
     pub chunks_dropped: i64,
     pub jobs_deleted: u64,
+    pub auth_rows_deleted: u64,
 }
 
 /// Every node vacuums the session tables every 30 s (cheap; SKIP_LOCKED if another node is).

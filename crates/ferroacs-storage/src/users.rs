@@ -1,6 +1,6 @@
 //! Users, permissions, API tokens and UI sessions (U-01..U-05).
 
-use ferroacs_model::ids::{ProfileId, UnitTypeId, UserId, Username};
+use ferroacs_model::ids::{OidcSubject, ProfileId, UnitTypeId, UserId, Username};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -13,6 +13,8 @@ pub use ferroacs_model::api::User;
 
 pub use ferroacs_model::api::Scope;
 
+pub use ferroacs_model::api::OidcIdentity;
+
 pub fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
@@ -23,7 +25,18 @@ pub async fn count(pool: &PgPool) -> StorageResult<i64> {
         .await?)
 }
 
-/// `password_hash` is a PHC string (argon2id), produced by the server.
+/// A user to be inserted.
+#[derive(Debug, Clone, Copy)]
+pub struct NewUser<'a> {
+    pub username: &'a Username,
+    pub full_name: &'a str,
+    /// PHC string (argon2id), produced by the server. Without one, password login always fails.
+    pub password_hash: Option<&'a str>,
+    pub role: Role,
+    pub identity: Option<&'a OidcIdentity>,
+}
+
+/// Creates a user with a password. `password_hash` is a PHC string (argon2id).
 pub async fn create(
     pool: &PgPool,
     username: &Username,
@@ -31,20 +44,72 @@ pub async fn create(
     password_hash: &str,
     role: Role,
 ) -> StorageResult<UserId> {
+    insert(
+        pool,
+        NewUser {
+            username,
+            full_name,
+            password_hash: Some(password_hash),
+            role,
+            identity: None,
+        },
+    )
+    .await
+}
+
+pub async fn insert(pool: &PgPool, new: NewUser<'_>) -> StorageResult<UserId> {
     sqlx::query_scalar!(
-        r#"INSERT INTO users (username, full_name, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id AS "id: UserId""#,
-        username as &Username,
-        full_name,
-        password_hash,
-        role.as_str(),
+        r#"INSERT INTO users (username, full_name, password_hash, role, oidc_issuer, oidc_subject)
+           VALUES ($1, $2, $3, $4, $5, $6) RETURNING id AS "id: UserId""#,
+        new.username as &Username,
+        new.full_name,
+        new.password_hash,
+        new.role.as_str(),
+        new.identity.map(|i| i.issuer.as_str()),
+        new.identity.map(|i| i.subject.as_str()),
     )
     .fetch_one(pool)
     .await
-    .map_err(|e| StorageError::from_write(e, "user"))
+    .map_err(user_write_error)
 }
 
-/// The user and their password hash.
-pub async fn by_username(pool: &PgPool, username: &str) -> StorageResult<Option<(User, String)>> {
+/// Tells a taken identity apart from a taken username.
+fn user_write_error(e: sqlx::Error) -> StorageError {
+    match &e {
+        sqlx::Error::Database(d) if d.constraint() == Some("users_oidc_identity") => {
+            StorageError::Conflict("identity is already linked to another user".into())
+        }
+        _ => StorageError::from_write(e, "user"),
+    }
+}
+
+/// Links or relinks a user to an IdP identity; `None` unlinks.
+pub async fn set_identity(
+    pool: &PgPool,
+    id: UserId,
+    identity: Option<&OidcIdentity>,
+) -> StorageResult<()> {
+    let n = sqlx::query!(
+        "UPDATE users SET oidc_issuer = $2, oidc_subject = $3 WHERE id = $1",
+        id as UserId,
+        identity.map(|i| i.issuer.as_str()),
+        identity.map(|i| i.subject.as_str()),
+    )
+    .execute(pool)
+    .await
+    .map_err(user_write_error)?
+    .rows_affected();
+    if n == 0 {
+        return Err(StorageError::NotFound("user"));
+    }
+    Ok(())
+}
+
+/// The user and their password hash (`None` for users without a password).
+pub async fn by_username(
+    pool: &PgPool,
+    username: &str,
+) -> StorageResult<Option<(User, Option<String>)>> {
     sqlx::query!(
         r#"SELECT id AS "id: UserId", username AS "username: Username", full_name, role, password_hash FROM users WHERE username = $1"#,
         username
@@ -77,6 +142,25 @@ pub async fn list(pool: &PgPool) -> StorageResult<Vec<User>> {
         .await?
         .into_iter()
         .map(|r| Ok(User { id: r.id, username: r.username, full_name: r.full_name, role: parse("users", &r.role)? }))
+        .collect()
+}
+
+/// Every user with the IdP identity they are linked to, if any.
+pub async fn list_with_identities(
+    pool: &PgPool,
+) -> StorageResult<Vec<(User, Option<OidcIdentity>)>> {
+    sqlx::query!(r#"SELECT id AS "id: UserId", username AS "username: Username", full_name, role, oidc_issuer, oidc_subject AS "oidc_subject: OidcSubject" FROM users ORDER BY username"#)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|r| {
+            let identity = r
+                .oidc_issuer
+                .zip(r.oidc_subject)
+                .map(|(issuer, subject)| OidcIdentity { issuer, subject });
+            let user = User { id: r.id, username: r.username, full_name: r.full_name, role: parse("users", &r.role)? };
+            Ok((user, identity))
+        })
         .collect()
 }
 

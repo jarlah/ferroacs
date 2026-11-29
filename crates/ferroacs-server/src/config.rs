@@ -5,6 +5,8 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::oidc::OidcConfig;
+
 /// How CPEs authenticate to the ACS (P-18).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -217,6 +219,8 @@ pub struct Config {
     pub metrics_token: Option<String>,
     /// Delete completed jobs older than this many days (J-18, 0 disables cleanup).
     pub job_retention_days: u32,
+    /// OpenID Connect providers (design/OIDC.md). Login does not use them yet.
+    pub oidc: Option<OidcConfig>,
 }
 
 impl Default for Config {
@@ -247,6 +251,7 @@ impl Default for Config {
             spool_dir: std::path::PathBuf::from("spool"),
             metrics_token: None,
             job_retention_days: 90,
+            oidc: None,
         }
     }
 }
@@ -257,7 +262,16 @@ impl Config {
         self.tls.is_some() || self.behind_tls_proxy
     }
 
+    /// Loads the configuration the server runs with.
     pub fn load(path: Option<&Path>) -> anyhow::Result<Self> {
+        let mut cfg = Self::load_for_admin(path)?;
+        cfg.apply_serve_settings()?;
+        Ok(cfg)
+    }
+
+    /// Loads what the admin subcommands need: the file, the environment overrides and `[oidc]`.
+    /// The checks that only matter when serving (secrets, TLS, listeners) are skipped.
+    pub fn load_for_admin(path: Option<&Path>) -> anyhow::Result<Self> {
         let mut cfg: Self = match path {
             Some(p) => toml::from_str(&std::fs::read_to_string(p)?)?,
             None => Self::default(),
@@ -269,6 +283,15 @@ impl Config {
         } else if let (None, Ok(url)) = (path, std::env::var("DATABASE_URL")) {
             cfg.database_url = url;
         }
+        if let Some(oidc) = &mut cfg.oidc {
+            oidc.validate()?;
+            oidc.load_secrets(|name| std::env::var(name).ok());
+        }
+        Ok(cfg)
+    }
+
+    fn apply_serve_settings(&mut self) -> anyhow::Result<()> {
+        let cfg = self;
         if let Ok(k) = std::env::var("FERROACS_SECRET_KEY") {
             cfg.secret_key = k;
         }
@@ -305,11 +328,14 @@ impl Config {
                 "secret_key must be set (>= 16 chars) in the config or FERROACS_SECRET_KEY"
             );
         }
+        if let Some(oidc) = &cfg.oidc {
+            oidc.require_secrets()?;
+        }
         if cfg.cwmp.auth != AuthMode::None && cfg.cwmp.username.is_none() {
             tracing::warn!(
                 "cwmp.auth is enabled but no shared credentials are configured; only devices with per-device credentials can connect"
             );
         }
-        Ok(cfg)
+        Ok(())
     }
 }

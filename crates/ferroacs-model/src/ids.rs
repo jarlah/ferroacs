@@ -388,6 +388,33 @@ string_newtype!(
 );
 
 string_newtype!(
+    /// Key of an `[oidc.providers.<id>]` table. Used in URLs, env var names and `--provider`.
+    ProviderId,
+    "provider id",
+    |s| {
+        check_text("provider id", s, 32)?;
+        if s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            Ok(())
+        } else {
+            Err(InvalidValue::new(
+                "provider id",
+                "only [a-z0-9-] allowed",
+                s,
+            ))
+        }
+    }
+);
+
+string_newtype!(
+    /// The value of an IdP's subject claim (OpenID Connect Core §2: at most 255 characters).
+    OidcSubject,
+    "OIDC subject",
+    |s| check_text("OIDC subject", s, 255)
+);
+
+string_newtype!(
     /// Software (firmware) version string as reported in `DeviceInfo.SoftwareVersion`.
     SoftwareVersion,
     "software version",

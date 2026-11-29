@@ -13,8 +13,9 @@ use ferroacs_model::api::{
 use ferroacs_model::device::{FileKind, PendingAction, ProvisioningMode, Quirks};
 use ferroacs_model::group::GroupFilter;
 use ferroacs_model::ids::{
-    DeviceId, FileId, FileName, GroupId, HeartbeatId, JobId, ProfileId, ProfileName,
-    SoftwareVersion, SyslogEventId, TriggerId, UnitTypeId, UnitTypeName, UserId, Username,
+    DeviceId, FileId, FileName, GroupId, HeartbeatId, JobId, OidcSubject, ProfileId, ProfileName,
+    ProviderId, SoftwareVersion, SyslogEventId, TriggerId, UnitTypeId, UnitTypeName, UserId,
+    Username,
 };
 use ferroacs_model::job::{DeviceJobStatus, JobStatus};
 use ferroacs_model::param::{ParameterPath, TypedValue};
@@ -27,13 +28,14 @@ use ferroacs_storage::syslog::{
     self, HeartbeatInput, SearchFilter, SyslogEventInput, TriggerInput,
 };
 use ferroacs_storage::unit_types::{self, NewUnitType};
-use ferroacs_storage::users::{self, Role, Scope};
+use ferroacs_storage::users::{self, OidcIdentity, Role, Scope};
 use ferroacs_storage::{files, profiles};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{ApiError, ApiResult, Auth, hash_password};
 use crate::app::AppState;
+use crate::oidc::OidcConfig;
 
 type S = State<AppState>;
 
@@ -1125,25 +1127,78 @@ struct UserInput {
     full_name: String,
     password: Option<String>,
     role: Role,
+    /// Only on create; existing users are linked through `/users/{id}/oidc-identity`.
+    oidc: Option<IdentityInput>,
 }
 
-async fn user_list(State(st): S, auth: Auth) -> ApiResult<Vec<users::User>> {
+#[derive(Deserialize)]
+struct IdentityInput {
+    provider: ProviderId,
+    subject: OidcSubject,
+}
+
+/// The identity to store for `input`, if its provider is configured.
+fn identity(st: &AppState, input: IdentityInput) -> Result<OidcIdentity, ApiError> {
+    let oidc = st
+        .config
+        .oidc
+        .as_ref()
+        .ok_or_else(|| ApiError::bad("OIDC is not configured"))?;
+    oidc.identity(&input.provider, input.subject)
+        .ok_or_else(|| ApiError::bad(format!("unknown OIDC provider {}", input.provider)))
+}
+
+#[derive(Serialize)]
+struct ListedUser {
+    #[serde(flatten)]
+    user: users::User,
+    /// Id of the provider the user is linked to; `null` if unlinked or no longer configured.
+    provider: Option<ProviderId>,
+}
+
+async fn user_list(State(st): S, auth: Auth) -> ApiResult<Vec<ListedUser>> {
     auth.require_admin()?;
-    Ok(Json(users::list(&st.pool).await?))
+    let providers = st
+        .config
+        .oidc
+        .as_ref()
+        .map(OidcConfig::provider_infos)
+        .unwrap_or_default();
+    Ok(Json(
+        users::list_with_identities(&st.pool)
+            .await?
+            .into_iter()
+            .map(|(user, identity)| ListedUser {
+                user,
+                provider: identity.and_then(|i| {
+                    providers
+                        .iter()
+                        .find(|p| p.issuer == i.issuer)
+                        .map(|p| p.id.clone())
+                }),
+            })
+            .collect(),
+    ))
 }
 
 async fn user_create(State(st): S, auth: Auth, Json(u): Json<UserInput>) -> ApiResult<Value> {
     auth.require_admin()?;
-    let pw = u
-        .password
-        .filter(|p| p.len() >= 8)
-        .ok_or_else(|| ApiError::bad("password of at least 8 characters required"))?;
-    let id = users::create(
+    let identity = u.oidc.map(|i| identity(&st, i)).transpose()?;
+    // A password is optional only for a user who is linked to an IdP identity.
+    let hash = match u.password {
+        Some(p) if p.len() >= 8 => Some(hash_password(&p)?),
+        None if identity.is_some() => None,
+        _ => return Err(ApiError::bad("password of at least 8 characters required")),
+    };
+    let id = users::insert(
         &st.pool,
-        &Username::try_from(u.username)?,
-        &u.full_name,
-        &hash_password(&pw)?,
-        u.role,
+        users::NewUser {
+            username: &Username::try_from(u.username)?,
+            full_name: &u.full_name,
+            password_hash: hash.as_deref(),
+            role: u.role,
+            identity: identity.as_ref(),
+        },
     )
     .await?;
     Ok(Json(json!({ "id": id })))
@@ -1156,6 +1211,11 @@ async fn user_update(
     Json(u): Json<UserInput>,
 ) -> ApiResult<Value> {
     auth.require_admin()?;
+    if u.oidc.is_some() {
+        return Err(ApiError::bad(
+            "link an existing user with PUT /api/v1/users/{id}/oidc-identity",
+        ));
+    }
     let hash = u
         .password
         .filter(|p| !p.is_empty())
@@ -1171,6 +1231,25 @@ async fn user_delete(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult
         return Err(ApiError::bad("you cannot delete yourself"));
     }
     users::delete(&st.pool, UserId(id)).await?;
+    ok()
+}
+
+async fn identity_put(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(input): Json<IdentityInput>,
+) -> ApiResult<Value> {
+    auth.require_admin()?;
+    let identity = identity(&st, input)?;
+    users::set_identity(&st.pool, UserId(id), Some(&identity)).await?;
+    ok()
+}
+
+/// Also works without `[oidc]`, to clear links left from when it was configured.
+async fn identity_delete(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    auth.require_admin()?;
+    users::set_identity(&st.pool, UserId(id), None).await?;
     ok()
 }
 
@@ -1210,11 +1289,7 @@ struct TokenInput {
 
 /// Creates an API token for the caller; the secret is returned once.
 async fn token_create(State(st): S, auth: Auth, Json(t): Json<TokenInput>) -> ApiResult<Value> {
-    let secret = format!(
-        "fa_{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
+    let secret = super::new_token_secret();
     let expires = t
         .days
         .map(|d| time::OffsetDateTime::now_utc() + time::Duration::days(d));
@@ -1245,7 +1320,7 @@ async fn login(State(st): S, Json(l): Json<LoginInput>) -> Result<Response, ApiE
             "invalid credentials".into(),
         ));
     };
-    if !super::verify_password(&l.password, &hash) {
+    if !super::verify_password(&l.password, hash.as_deref()) {
         return Err(ApiError(
             StatusCode::UNAUTHORIZED,
             "invalid credentials".into(),
@@ -1398,6 +1473,10 @@ pub fn routes() -> Router<AppState> {
         .route("/syslog", get(syslog_search))
         .route("/users", get(user_list).post(user_create))
         .route("/users/{id}", put(user_update).delete(user_delete))
+        .route(
+            "/users/{id}/oidc-identity",
+            put(identity_put).delete(identity_delete),
+        )
         .route("/users/{id}/permissions", get(perm_list).post(perm_add))
         .route("/users/{id}/permissions/{pid}", delete(perm_delete))
         .route("/tokens", get(token_list).post(token_create))

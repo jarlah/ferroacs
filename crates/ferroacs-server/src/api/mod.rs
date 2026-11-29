@@ -87,12 +87,23 @@ pub fn hash_password(password: &str) -> Result<String, ApiError> {
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
-pub fn verify_password(password: &str, phc: &str) -> bool {
-    PasswordHash::new(phc).is_ok_and(|h| {
-        Argon2::default()
-            .verify_password(password.as_bytes(), &h)
-            .is_ok()
-    })
+/// A fresh API token: `fa_` and 64 hex characters. Only its hash is stored.
+pub fn new_token_secret() -> String {
+    format!(
+        "fa_{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+/// Whether `password` matches the stored hash. A user without one never matches.
+pub fn verify_password(password: &str, phc: Option<&str>) -> bool {
+    phc.and_then(|phc| PasswordHash::new(phc).ok())
+        .is_some_and(|h| {
+            Argon2::default()
+                .verify_password(password.as_bytes(), &h)
+                .is_ok()
+        })
 }
 
 /// An authenticated caller (wraps the shared [`Principal`] checks).
@@ -157,7 +168,7 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Option<User>, ApiErr
                 .and_then(|d| String::from_utf8(d).ok());
             if let Some((u, p)) = decoded.as_deref().and_then(|d| d.split_once(':'))
                 && let Some((user, hash)) = users::by_username(pool, u).await?
-                && verify_password(p, &hash)
+                && verify_password(p, hash.as_deref())
             {
                 return Ok(Some(user));
             }
