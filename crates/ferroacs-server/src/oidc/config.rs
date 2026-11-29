@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use ferroacs_model::api::{OidcIdentity, ProviderInfo, Role};
+use ferroacs_model::api::{CliProvider, OidcIdentity, ProviderInfo, PublicClient, Role};
 use ferroacs_model::ids::{OidcSubject, ProviderId, Username};
 use indexmap::IndexMap;
 use reqwest::Url;
@@ -382,6 +382,26 @@ impl OidcConfig {
             .collect()
     }
 
+    /// The providers `ferroacs login` can use, in file order.
+    pub fn cli_providers(&self) -> Vec<CliProvider> {
+        self.providers
+            .iter()
+            .filter_map(|(id, p)| {
+                let cli = p.cli.as_ref()?;
+                Some(CliProvider {
+                    id: id.clone(),
+                    display_name: p.display_name.clone(),
+                    issuer: p.issuer.clone(),
+                    cli: PublicClient {
+                        client_id: cli.client_id.clone(),
+                        scopes: cli.scopes.clone(),
+                    },
+                    audience: p.api.as_ref().map(|api| api.audience.clone()),
+                })
+            })
+            .collect()
+    }
+
     /// The identity a user gets when linked to `subject`. The provider may be left out when
     /// exactly one is configured.
     pub fn identity(
@@ -422,6 +442,12 @@ impl OidcConfig {
             );
         }
         for (id, p) in &self.providers {
+            if p.cli.is_some() && p.api.is_none() {
+                tracing::warn!(
+                    provider = %id,
+                    "cli without api: `ferroacs login` gets access tokens from this provider that the server rejects"
+                );
+            }
             if p.discovery_url
                 .as_deref()
                 .and_then(|u| Url::parse(u).ok())

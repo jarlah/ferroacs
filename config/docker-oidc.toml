@@ -1,7 +1,9 @@
-# config/docker.toml plus OIDC login against the development Keycloak: `just oidc-up`, then
-# open http://localhost:8080 and sign in as alice/alice (admin), oscar/oscar (operator) or
-# rita/rita (read-only); paula/paula goes through "Partner login". Password login is off. The
-# client secrets come from FERROACS_OIDC_<ID>_CLIENT_SECRET, see docker-compose.yml.
+# config/docker.toml plus OIDC login against a mock identity provider: `just oidc-up`, then
+# open http://localhost:8080, choose a provider and enter a username (no password): alice
+# (admin), oscar (operator) or rita (read-only); paula goes through "Partner login". Password
+# login is off. The client secrets come from FERROACS_OIDC_<ID>_CLIENT_SECRET, see
+# docker-compose.yml; the mock accepts any. `ferroacs login --no-browser` works for users who
+# have signed in to the UI once; the mock has no device login.
 listen = "0.0.0.0:8080"
 public_url = "http://localhost:8080"
 ui_site_root = "/app/site"
@@ -33,16 +35,20 @@ host = "mosquitto"
 port = 1883
 topic = "usp/controller/ferroacs"
 
-# The browser reaches Keycloak at localhost:8180, the server at keycloak:8080, hence
-# `discovery_url`. Change the ports together with FERROACS_KEYCLOAK_PORT / FERROACS_HTTP_PORT
-# and the redirect URIs in docker/keycloak/.
+# Change the port together with FERROACS_OIDC_PORT, and FERROACS_HTTP_PORT together with
+# `public_url`.
 [oidc.providers.staff]
 display_name = "Contoso"
-issuer = "http://localhost:8180/realms/ferroacs"
-discovery_url = "http://keycloak:8080/realms/ferroacs/.well-known/openid-configuration"
+issuer = "http://localhost:8180/staff"
 
 [oidc.providers.staff.ui]
 client_id = "ferroacs-ui"
+
+[oidc.providers.staff.cli]
+client_id = "ferroacs-cli"
+
+[oidc.providers.staff.api]
+audience = "ferroacs-api"
 
 [oidc.providers.staff.provisioning]
 jit = true
@@ -54,12 +60,17 @@ read_only = ["ferroacs-readers"]
 
 [oidc.providers.partners]
 display_name = "Partner login"
-issuer = "http://localhost:8180/realms/partners"
-discovery_url = "http://keycloak:8080/realms/partners/.well-known/openid-configuration"
+issuer = "http://localhost:8180/partners"
 username_prefix = "partner-"
 
 [oidc.providers.partners.ui]
 client_id = "ferroacs-ui"
+
+[oidc.providers.partners.cli]
+client_id = "ferroacs-cli"
+
+[oidc.providers.partners.api]
+audience = "ferroacs-api"
 
 [oidc.providers.partners.provisioning]
 jit = true

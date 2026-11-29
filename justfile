@@ -72,25 +72,24 @@ seed n="50":
 build:
     cargo leptos build --release
 
-# The compose stack with OIDC login against a development Keycloak (config/docker-oidc.toml)
+# The compose stack with OIDC login against a mock identity provider (config/docker-oidc.toml)
 oidc-up:
-    FERROACS_CONFIG_FILE=./config/docker-oidc.toml docker compose --profile oidc up -d --build
+    FERROACS_CONFIG_FILE=./config/docker-oidc.toml \
+      docker compose -f docker-compose.yml -f docker-compose.oidc.yml --profile oidc up -d --build
 
 # Stop the stack started by `oidc-up`
 oidc-down:
-    docker compose --profile oidc down
+    docker compose -f docker-compose.yml -f docker-compose.oidc.yml --profile oidc down
 
-# The OIDC tests against Keycloak (starts only Keycloak, and leaves it running)
+# The OIDC tests against the mock identity provider (starts only that, and leaves it running)
 e2e-oidc: db-up
     #!/usr/bin/env bash
     set -euo pipefail
-    url="http://localhost:${FERROACS_KEYCLOAK_PORT:-8180}"
-    docker compose --profile oidc up -d keycloak
-    for realm in ferroacs partners; do
-      curl -fsS -o /dev/null --retry 60 --retry-delay 2 --retry-all-errors \
-        "$url/realms/$realm/.well-known/openid-configuration"
-    done
-    FERROACS_E2E_KEYCLOAK_URL="$url" cargo nextest run -p ferroacs-server --test e2e oidc::
+    url="http://localhost:${FERROACS_OIDC_PORT:-8180}"
+    docker compose --profile oidc up -d mock-oauth2
+    curl -fsS -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors \
+      "$url/ready/.well-known/openid-configuration"
+    FERROACS_E2E_OIDC_URL="$url" cargo nextest run -p ferroacs-server --test e2e oidc::
 
 # Everything CI runs. Must pass from a clean clone inside `nix develop`.
 check: db-up

@@ -123,6 +123,7 @@ cargo build --release -p ferroacs-cli -p ferroacs-sim
 ```bash
 export FERROACS_URL=http://localhost:8080
 ferroacs login --username admin     # asks for the password; the login lasts 12 hours
+                                    # (with OIDC: just `ferroacs login`)
 
 ferroacs status
 ferroacs device list
@@ -182,7 +183,7 @@ from = "acs@example.com"
 | `GET /usp` | TR-369 USP WebSocket MTP (`v1.usp`) |
 | `GET /files/{id}/{name}` | Firmware & vendor config downloads |
 | `PUT`/`POST /uploads/{id}/{token}` | Upload sink for CWMP `Upload` RPCs |
-| `/api/v1/…` | REST API (Bearer token or UI cookie); `POST /api/v1/login/token` trades a password for a token |
+| `/api/v1/…` | REST API (Bearer API token, OIDC access token, or UI cookie); `POST /api/v1/login/token` trades a password for a token |
 | `/auth/oidc/{id}/…` | Sign-in through an OpenID Connect provider (with `[oidc]`) |
 | `GET /healthz`, `/readyz` | Liveness & database readiness probes |
 | `GET /metrics` | Prometheus metrics (optional `metrics_token` bearer auth) |
@@ -196,9 +197,12 @@ like that outside a lab is at your own risk. Session cookies get `Secure` whenev
 With mTLS (`client_ca`) every presented client certificate must chain to that CA;
 `require_client_cert = true` turns away clients that present none.
 
-**Single sign-on (OIDC).** With `[oidc]` configured, people sign in to the UI through your identity
-provider and **password login is off**: no password form, `ferroacs login` or
-`FERROACS_ADMIN_PASSWORD`, and sessions and tokens from earlier password logins end. Scripts and the CLI use API tokens, which must then expire. Create the
+**Single sign-on (OIDC).** With `[oidc]` configured, people sign in to the UI and with
+`ferroacs login` through your identity provider, and the API accepts its access tokens. **Password
+login is off**: no password form or `FERROACS_ADMIN_PASSWORD`, and sessions and tokens from earlier
+password logins end. Scripts use API tokens, which must then expire. Signing in does not allow
+creating them (neither a UI session nor `ferroacs login`): create them on the host with
+`ferroacs-server token create`. Create the
 first admin on the host with `ferroacs-server user create --username alice --role admin
 --oidc-subject <subject>`; `ferroacs-server token create --username alice --expires 1d` is the way
 back in when the provider is unavailable.
@@ -211,13 +215,19 @@ issuer = "https://idp.example.com/realms/ferroacs"
 [oidc.providers.staff.ui]                # client secret: FERROACS_OIDC_STAFF_CLIENT_SECRET
 client_id = "ferroacs-ui"                # redirect URI: <public_url>/auth/oidc/staff/callback
 
+[oidc.providers.staff.cli]               # for `ferroacs login`: a public client
+client_id = "ferroacs-cli"               # redirect URI: http://127.0.0.1 (any port), device grant on
+
+[oidc.providers.staff.api]               # access tokens on the API
+audience = "ferroacs-api"                # the `aud` they must carry
+
 [oidc.providers.staff.role_map]          # omit to manage roles in ferroacs
 admin = ["ferroacs-admins"]
 operator = ["ferroacs-operators"]
 ```
 
 All settings are described in [`design/OIDC.md`](design/OIDC.md). `just oidc-up` starts the compose
-stack with a development Keycloak.
+stack with a mock identity provider.
 
 For **scale-out**, run N nodes with the same `secret_key` behind an L4/L7 load balancer. Background
 workers (jobs, connection-request queue, triggers, maintenance) coordinate through PostgreSQL leases

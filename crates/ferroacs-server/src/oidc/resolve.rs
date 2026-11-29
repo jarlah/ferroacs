@@ -1,5 +1,6 @@
-//! From a verified ID token to a ferroacs user (design/OIDC.md §3): match, link or create the
-//! user, and apply the role the IdP gives them.
+//! From a verified token to a ferroacs user (design/OIDC.md §3). An ID token at UI login
+//! matches, links or creates the user; a bearer access token only finds a linked one. Both
+//! apply the role the IdP gives them.
 
 use ferroacs_model::api::{LoginFailure, OidcIdentity};
 use ferroacs_model::ids::Username;
@@ -10,7 +11,7 @@ use serde_json::{Map, Value};
 use sqlx::PgPool;
 
 use super::config::{ProviderConfig, RoleMap};
-use super::token::Provider;
+use super::token::{Provider, VerifiedToken};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveError {
@@ -58,6 +59,63 @@ fn username_is_trusted(config: &ProviderConfig, claims: &Map<String, Value>) -> 
     config.claims.username != "email" || claims.get("email_verified") == Some(&Value::Bool(true))
 }
 
+/// The role the claims give, or `None` when roles are managed locally. With a `role_map`,
+/// claims without a matching group let nobody in.
+fn claimed_role(
+    config: &ProviderConfig,
+    claims: &Map<String, Value>,
+) -> Result<Option<Role>, ResolveError> {
+    config
+        .role_map
+        .as_ref()
+        .map(|map| {
+            mapped_role(map, claims.get(&config.claims.roles))
+                .ok_or(ResolveError::Denied(LoginFailure::NoRole))
+        })
+        .transpose()
+}
+
+/// Gives `user` the role the IdP does, writing only when it differs.
+async fn apply_role(
+    pool: &PgPool,
+    provider: &Provider,
+    identity: &OidcIdentity,
+    user: &User,
+    role: Role,
+) -> Result<(), StorageError> {
+    if role != user.role && storage::set_role(pool, user.id, identity, role).await? {
+        tracing::info!(
+            provider = %provider.id,
+            user = %user.username,
+            from = user.role.as_str(),
+            to = role.as_str(),
+            "role changed by the identity provider"
+        );
+    }
+    Ok(())
+}
+
+/// The user of a verified bearer access token. Access tokens often lack profile claims and
+/// arrive with every request, so nobody is linked, created or renamed from one: the user
+/// must be linked already.
+pub async fn resolve_bearer(
+    pool: &PgPool,
+    provider: &Provider,
+    token: &VerifiedToken,
+) -> Result<User, ResolveError> {
+    let role = claimed_role(&provider.config, &token.claims)?;
+    let identity = token.identity();
+    let mut user = storage::user_by_identity(pool, &identity)
+        .await?
+        .ok_or(ResolveError::Denied(LoginFailure::NotProvisioned))?;
+    if let Some(role) = role {
+        apply_role(pool, provider, &identity, &user, role).await?;
+        // What this request is allowed to do follows its own token.
+        user.role = role;
+    }
+    Ok(user)
+}
+
 /// The user to sign in for `identity`, which `claims` of a verified ID token describe.
 pub async fn resolve_login(
     pool: &PgPool,
@@ -67,13 +125,7 @@ pub async fn resolve_login(
 ) -> Result<User, ResolveError> {
     let config = &provider.config;
     // Without a matching group nobody is let in, so nothing is linked or created either.
-    let role = match &config.role_map {
-        Some(map) => Some(
-            mapped_role(map, claims.get(&config.claims.roles))
-                .ok_or(ResolveError::Denied(LoginFailure::NoRole))?,
-        ),
-        None => None,
-    };
+    let role = claimed_role(config, claims)?;
     let candidate = username(config, claims);
     let full_name = text(claims, &config.claims.name);
 
@@ -137,17 +189,8 @@ async fn refresh(
     full_name: Option<&str>,
     username: Option<Username>,
 ) -> Result<(), StorageError> {
-    if let Some(role) = role
-        && role != user.role
-        && storage::set_role(pool, user.id, identity, role).await?
-    {
-        tracing::info!(
-            provider = %provider.id,
-            user = %user.username,
-            from = user.role.as_str(),
-            to = role.as_str(),
-            "role changed by the identity provider"
-        );
+    if let Some(role) = role {
+        apply_role(pool, provider, identity, user, role).await?;
     }
     if let Some(full_name) = full_name
         && full_name != user.full_name

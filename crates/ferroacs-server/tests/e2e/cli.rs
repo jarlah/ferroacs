@@ -1,5 +1,6 @@
 //! The CLI against a real server (the old shell's main capabilities).
 use crate::common;
+use crate::common::cli::{credentials_file, run as stored};
 
 use clap::Parser;
 use ferroacs_model::ids::Username;
@@ -13,27 +14,6 @@ async fn cli(base: &str, token: &str, args: &[&str]) -> anyhow::Result<String> {
 }
 
 const LOGIN: [&str; 5] = ["login", "--username", "admin", "--password", "admin-pass"];
-
-fn credentials_file(name: &str) -> String {
-    let unique = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-    std::env::temp_dir()
-        .join(format!(
-            "ferroacs-cli-{name}-{}-{unique}/credentials.json",
-            std::process::id()
-        ))
-        .to_str()
-        .unwrap()
-        .to_owned()
-}
-
-/// Runs a command that authenticates with what is stored in `credentials`.
-async fn stored(base: &str, credentials: &str, args: &[&str]) -> anyhow::Result<String> {
-    let mut v = vec!["ferroacs", "--url", base, "--credentials", credentials];
-    v.extend_from_slice(args);
-    // An empty token counts as none, whatever the environment of the tests holds.
-    v.extend_from_slice(&["--token", ""]);
-    ferroacs_cli::run(ferroacs_cli::Cli::try_parse_from(v)?).await
-}
 
 #[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
 async fn cli_logs_in_and_out(pool: PgPool) {

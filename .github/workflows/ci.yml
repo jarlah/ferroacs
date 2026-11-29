@@ -98,7 +98,7 @@ jobs:
         run: cargo deny check
 
   e2e-oidc:
-    name: OIDC e2e against Keycloak
+    name: OIDC e2e against a mock identity provider
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -117,7 +117,7 @@ jobs:
     env:
       # Queries are checked against the committed .sqlx metadata.
       SQLX_OFFLINE: "true"
-      FERROACS_E2E_KEYCLOAK_URL: http://localhost:8180
+      FERROACS_E2E_OIDC_URL: http://localhost:8180
 
     steps:
       - uses: actions/checkout@v4
@@ -139,21 +139,20 @@ jobs:
         with:
           tool: nextest
 
-      - name: Start Keycloak
+      # navikt/mock-oauth2-server, pinned by digest in docker-compose.yml.
+      - name: Start the mock identity provider
         run: |
-          docker compose --profile oidc up -d keycloak
-          for realm in ferroacs partners; do
-            curl -fsS -o /dev/null --retry 90 --retry-delay 2 --retry-all-errors \
-              "$FERROACS_E2E_KEYCLOAK_URL/realms/$realm/.well-known/openid-configuration"
-          done
+          docker compose --profile oidc up -d mock-oauth2
+          curl -fsS -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors \
+            "$FERROACS_E2E_OIDC_URL/ready/.well-known/openid-configuration"
 
       - name: Run the OIDC tests
         run: |
           cargo nextest run -p ferroacs-server --test e2e oidc::
 
-      - name: Keycloak log
+      - name: Mock identity provider log
         if: failure()
-        run: docker compose --profile oidc logs keycloak
+        run: docker compose --profile oidc logs mock-oauth2
 
   docker:
     name: Docker build check

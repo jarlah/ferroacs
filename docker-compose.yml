@@ -2,7 +2,7 @@
 # (user `admin`, password from FERROACS_ADMIN_PASSWORD below). CPEs: http://<host>:8080/cwmp
 # with digest credentials acs/acs (config/docker.toml). USP agents: ws://<host>:8080/usp or MQTT.
 # Host ports can be changed without editing this file, e.g. `FERROACS_HTTP_PORT=8090 docker compose up -d`.
-# OIDC login against a development Keycloak: `just oidc-up` (config/docker-oidc.toml).
+# OIDC login against a mock identity provider: `just oidc-up` (config/docker-oidc.toml).
 services:
   db:
     image: timescale/timescaledb:latest-pg17
@@ -37,9 +37,9 @@ services:
       # Change both for anything beyond a local trial.
       FERROACS_SECRET_KEY: change-me-to-a-long-random-string
       FERROACS_ADMIN_PASSWORD: admin-password
-      # Read only with config/docker-oidc.toml: the secrets of the development realms.
-      FERROACS_OIDC_STAFF_CLIENT_SECRET: ferroacs-ui-secret
-      FERROACS_OIDC_PARTNERS_CLIENT_SECRET: ferroacs-ui-secret
+      # Read only with config/docker-oidc.toml; the mock identity provider takes any secret.
+      FERROACS_OIDC_STAFF_CLIENT_SECRET: mock-secret
+      FERROACS_OIDC_PARTNERS_CLIENT_SECRET: mock-secret
     volumes:
       - ${FERROACS_CONFIG_FILE:-./config/docker.toml}:/app/ferroacs.toml:ro
     ports:
@@ -48,23 +48,22 @@ services:
       - "${FERROACS_SYSLOG_PORT:-514}:5514/udp"
     restart: unless-stopped
 
-  # Development IdP with the realms `ferroacs` and `partners` (design/OIDC.md §9). Admin
-  # console: http://localhost:8180 (admin / admin). Never use it for anything real.
-  keycloak:
+  # A mock identity provider for development and tests (design/OIDC.md §9): the issuers are
+  # http://localhost:8180/staff and /partners, and its sign-in page takes a username with no
+  # password (alice, oscar, rita, nora; paula). Anyone who reaches it can sign in as anyone:
+  # loopback only, never anything real.
+  mock-oauth2:
     profiles: [oidc]
-    image: quay.io/keycloak/keycloak:26.0
-    command: start-dev --import-realm
+    image: ghcr.io/navikt/mock-oauth2-server:7.0.2@sha256:95966a61e512c003daa3c884623665c2bbf04f46f85ce97d7ee659384d804202
     environment:
-      KC_BOOTSTRAP_ADMIN_USERNAME: admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
-      # Browsers use this URL; containers may use http://keycloak:8080.
-      KC_HOSTNAME: http://localhost:${FERROACS_KEYCLOAK_PORT:-8180}
-      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      SERVER_PORT: "${FERROACS_OIDC_PORT:-8180}"
+      JSON_CONFIG_PATH: /config.json
     volumes:
-      - ./docker/keycloak/ferroacs-realm.json:/opt/keycloak/data/import/ferroacs-realm.json:ro
-      - ./docker/keycloak/partners-realm.json:/opt/keycloak/data/import/partners-realm.json:ro
+      - ./docker/mock-oauth2/config.json:/config.json:ro
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     ports:
-      - "127.0.0.1:${FERROACS_KEYCLOAK_PORT:-8180}:8080"
+      - "127.0.0.1:${FERROACS_OIDC_PORT:-8180}:${FERROACS_OIDC_PORT:-8180}"
 
 volumes:
   db:

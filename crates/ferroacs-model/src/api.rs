@@ -430,6 +430,34 @@ pub struct ProviderInfo {
     pub issuer: String,
 }
 
+/// `GET /api/v1/auth/config`: what a client needs to know before it can sign in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthConfig {
+    /// Whether people sign in through an identity provider; otherwise with a password.
+    pub oidc: bool,
+    /// The providers `ferroacs login` can use, in file order.
+    pub providers: Vec<CliProvider>,
+}
+
+/// The non-secret part of a provider that a command-line client signs in with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliProvider {
+    pub id: ProviderId,
+    pub display_name: String,
+    pub issuer: String,
+    pub cli: PublicClient,
+    /// The `aud` the server requires on access tokens; absent when it accepts none from this
+    /// provider.
+    pub audience: Option<String>,
+}
+
+/// A public OAuth client: it has no secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicClient {
+    pub client_id: String,
+    pub scopes: Vec<String>,
+}
+
 /// Why an OIDC login did not end in a session. The sign-in page gets the code in its
 /// `error` query parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

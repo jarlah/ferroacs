@@ -163,7 +163,7 @@ Test column names the test(s) that cover the row (crate::module or `e2e/<file>`)
 | U-02 | Access list `WEB[pages]`/Admin | `Role` enum: Admin / Operator / ReadOnly + page groups; enforced in API layer | ✅ | e2e_api (roles admin/operator/read_only) |
 | U-03 | Permissions scoped to unit type (+ optional profile) | `permissions` table; every storage query filtered by allowed scopes | ✅ | e2e_api (scoped read-only user) |
 | U-04 | Login to web UI | Session cookie (signed, stateless JWT-free: server-side `ui_sessions` table) | ✅ | e2e_api (login/logout cookie; UI page pending UI-20) |
-| U-05 | API auth (webservice used user/password) | Bearer API tokens (`api_tokens`); `POST /api/v1/login/token` trades a password for an expiring one | ✅ | e2e_api (bearer tokens, password login) |
+| U-05 | API auth (webservice used user/password) | Bearer API tokens (`api_tokens`) or, with OIDC, IdP access tokens (ADR-0018); `POST /api/v1/login/token` trades a password for an expiring one | ✅ | e2e_api (bearer tokens, password login) |
 | U-06 | Certificates (Ping Communication licence keys for Report/Provisioning) | | ❌ Proprietary licence gating; ferroacs is OSS with no licence keys. TLS certs are server config | |
 
 ## 10. Monitor & ops

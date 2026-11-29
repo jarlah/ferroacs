@@ -8,7 +8,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use ferroacs_model::api::{
-    DeviceCommand, DeviceCommandKind, NewDeviceCommand, SessionLogEntry, UnitTypeExport,
+    AuthConfig, DeviceCommand, DeviceCommandKind, NewDeviceCommand, SessionLogEntry, UnitTypeExport,
 };
 use ferroacs_model::device::{FileKind, PendingAction, ProvisioningMode, Quirks};
 use ferroacs_model::group::GroupFilter;
@@ -1349,8 +1349,16 @@ struct TokenInput {
 /// Creates an API token for the caller; the secret is returned once.
 ///
 /// With OIDC, a token does not learn of its owner's removal at the IdP, so it must expire
-/// within `api_token_max_days`, and one made with a token expires no later than that token.
+/// within `api_token_max_days`. A sign-in (a UI session or an IdP access token) creates none,
+/// because the token would outlive it by far. Only another API token does, and the new one
+/// expires no later than that token.
 async fn token_create(State(st): S, auth: Auth, Json(t): Json<TokenInput>) -> ApiResult<Value> {
+    if st.config.oidc.is_some() && !matches!(auth.authority, Authority::ApiToken { .. }) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "signing in does not allow creating API tokens, which would outlive the sign-in; ask an operator to run `ferroacs-server token create`".into(),
+        ));
+    }
     let max = st
         .config
         .oidc
@@ -1472,6 +1480,15 @@ async fn logout(State(st): S, headers: axum::http::HeaderMap) -> Result<Response
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
 }
 
+/// How to sign in. Unauthenticated: it is asked before signing in, and holds no secret.
+async fn auth_config(State(st): S) -> Json<AuthConfig> {
+    let oidc = st.config.oidc.as_ref();
+    Json(AuthConfig {
+        oidc: oidc.is_some(),
+        providers: oidc.map(OidcConfig::cli_providers).unwrap_or_default(),
+    })
+}
+
 async fn whoami(auth: Auth) -> ApiResult<users::User> {
     Ok(Json(auth.user))
 }
@@ -1479,6 +1496,7 @@ async fn whoami(auth: Auth) -> ApiResult<users::User> {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/status", get(status))
+        .route("/auth/config", get(auth_config))
         .route("/login", post(login))
         .route("/login/token", post(login_token))
         .route("/logout", post(logout))

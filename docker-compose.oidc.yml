@@ -1,0 +1,10 @@
+# Added by `just oidc-up`. The mock identity provider names itself after the address it is
+# asked at, so ferroacs has to reach it where the browser does, at localhost: the two share
+# one network, and the provider's port is published through ferroacs's container.
+services:
+  mock-oauth2:
+    network_mode: service:ferroacs
+    ports: !reset []
+  ferroacs:
+    ports:
+      - "127.0.0.1:${FERROACS_OIDC_PORT:-8180}:${FERROACS_OIDC_PORT:-8180}"

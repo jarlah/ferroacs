@@ -23,7 +23,7 @@ from its own database).
 | Scopes | Local by default. An optional `scope_map` makes the IdP authoritative for unit-type/profile scopes. |
 | Sessions | Admins can list and revoke a user's UI sessions (UI + server CLI). |
 | Logout | Local session removed + RP-initiated logout at the IdP + OIDC back-channel logout endpoint. |
-| Dev / test IdP | Keycloak in docker compose (profile `oidc`) with an imported realm; e2e tests drive real login/logout against it. |
+| Dev / test IdP | [mock-oauth2-server](https://github.com/navikt/mock-oauth2-server) in docker compose (profile `oidc`) for development and the external e2e tests; an in-process IdP for everything else (§10). |
 
 ## 2. Configuration
 
@@ -41,8 +41,8 @@ api_token_max_days = 90                          # max lifetime of personal API 
 display_name = "Contoso"              # "Sign in with <display_name>"
 issuer       = "https://idp.example.com/realms/ferroacs"   # must equal the `iss` claim; unique
 # Optional: where to fetch discovery/JWKS when the issuer URL isn't reachable from the server
-# (docker compose: browser sees localhost:8180, the container sees keycloak:8080).
-# discovery_url = "http://keycloak:8080/realms/ferroacs/.well-known/openid-configuration"
+# (e.g. a browser sees idp.example.com, the server only an internal name).
+# discovery_url = "http://idp.internal:8080/realms/ferroacs/.well-known/openid-configuration"
 # username_prefix = ""                # prepended to the username claim for this provider (§2.1)
 
 [oidc.providers.staff.ui]             # optional; omit => this provider is not offered for UI login
@@ -98,9 +98,11 @@ roles = "https://ferroacs/roles"
 read_only = ["ferroacs-readers"]
 ```
 
-`GET /api/v1/auth/config` (unauthenticated) returns `providers: [{id, display_name, issuer, cli:
-{client_id, scopes}, audience}]` with only the non-secret parts, listing the providers that have
-a `cli` table. This means the CLI only needs the server URL.
+`GET /api/v1/auth/config` (unauthenticated) returns `{oidc, providers: [{id, display_name,
+issuer, cli: {client_id, scopes}, audience}]}` with only the non-secret parts, listing the
+providers that have a `cli` table. `oidc` is `false` without `[oidc]`, which tells the CLI to ask
+for a password; `audience` is `null` for a provider without an `api` table (startup warns, since
+its access tokens are then rejected). This means the CLI only needs the server URL.
 
 Providers are deserialized into an `IndexMap<ProviderId, Provider>` (the `toml` crate's
 `preserve_order` feature), so the login page lists them in file order. A duplicate id cannot
@@ -436,23 +438,45 @@ ferroacs whoami                            # GET /api/v1/whoami (exists today)
    device authorization grant: print `verification_uri` + `user_code` (and
    `verification_uri_complete`), poll the token endpoint honouring `interval`/`slow_down`.
    `--device` and `--no-browser` are mutually exclusive.
-4. Cache `{provider_id, access_token, refresh_token, expires_at}` per server URL in
-   `$XDG_CONFIG_HOME/ferroacs/credentials.json` (mode 0600). Refresh when the access token is
-   within 60 s of expiry; on refresh failure, ask the user to run `ferroacs login` again.
-   OS keyring support is future work.
+4. Check the new access token with `GET /api/v1/whoami`: a login ferroacs refuses
+   (`not_provisioned`, `no_role`, a wrong audience) is reported and not stored.
+5. Cache `{provider_id, username, client_id, token_endpoint, revocation_endpoint, access_token,
+   refresh_token, expires_at}` per server URL in `$XDG_CONFIG_HOME/ferroacs/credentials.json`
+   (mode 0600). Refresh when the access token is within 60 s of expiry; on refresh failure, ask
+   the user to run `ferroacs login` again. The client and endpoints are the ones discovered at
+   login, so a server cannot later direct the refresh token elsewhere. Changes to the file are
+   made under a lock (`credentials.json.lock`), so two commands never spend the same refresh
+   token, which providers that rotate them answer by ending the login. OS keyring support is
+   future work.
+
+Keycloak keeps the sign-ins of one browser session in one session per client, and revoking any of
+their refresh tokens ends all of them. So `ferroacs login` revokes the login it replaces only when
+that one came from somewhere else (a password, or another provider or client), and never revokes a
+login ferroacs refused. `ferroacs logout` always revokes, which with Keycloak also ends the logins
+to other ferroacs servers that were made through the same client and browser session.
+
+The device grant sends PKCE too: RFC 8628 does not ask for it, but Keycloak requires it of a
+client that requires it in the browser flow. Endpoints must use HTTPS (or be loopback), and the
+requests that carry tokens follow no redirects.
 
 Credential precedence: `--token`/`FERROACS_TOKEN` (API token) > the stored login for `--url`.
-When the server has OIDC enabled, a password login gets `403`; from phase 3 `ferroacs login`
-uses the provider instead (it asks `GET /api/v1/auth/config`, not by retrying).
+When the server has OIDC enabled, a password login gets `403`; `ferroacs login` uses a provider
+instead (it asks `GET /api/v1/auth/config`, not by retrying). `--username`/`--password` are then
+an error, as `--provider`/`--device`/`--no-browser` are against a server without OIDC. A server
+that answers the question with `404` predates it and is sent a password.
 
 ### Personal API tokens while OIDC is on
 
 API-token requests never touch the IdP, so tokens would otherwise outlive the user's removal there.
 When `[oidc]` is configured:
-- Creating a token (`POST /api/v1/tokens` and so `ferroacs token create --days`, or the server
-  CLI) requires `days` between 1 and `api_token_max_days`. A missing or larger value gets
-  `400`. (Without `[oidc]`, `days` is optional and between 1 and 36500. The UI has no token
-  creation.)
+- Signing in creates no API token: `POST /api/v1/tokens` with a UI session cookie or an IdP
+  access token gets `403`. Either would turn hours or minutes of access into months for whoever
+  got hold of it. This includes `ferroacs token create` after `ferroacs login`. Operators make
+  tokens for scripts with `ferroacs-server token create`. (Without `[oidc]`, a session or a
+  password login may create tokens as before. The UI has no token creation.)
+- Creating a token (the server CLI, or `POST /api/v1/tokens` with an API token) requires `days`
+  between 1 and `api_token_max_days`. A missing or larger value gets `400`. (Without `[oidc]`,
+  `days` is optional and between 1 and 36500.)
 - A token created with an API token expires no later than that token. Otherwise a token could
   keep issuing successors, and outlive its owner's removal at the IdP indefinitely.
 - Tokens that existed before OIDC was switched on are left untouched. Startup logs how many
@@ -493,6 +517,10 @@ Config validation also rejects an `api.audience` equal to any provider's `ui.cli
 (startup fails), so the overlap cannot be configured in the first place.
 - The `401` response's `WWW-Authenticate` header is `Bearer realm="ferroacs"`, with or without
   OIDC.
+
+A refused token gets `401` (logged at `debug`, as anyone can send one). A valid token of
+someone ferroacs does not let in gets `403 {"error": "<code>: <message>"}` with the code
+`not_provisioned` or `no_role`.
 
 Validation is local (no introspection call), so the hot path costs one JWKS cache read, the
 identity lookup and the existing principal query. With `role_map`/`scope_map`, add a
@@ -549,19 +577,19 @@ UI sessions:
 Each guide becomes a page under `docs/` once implemented. The points below are the
 provider-specific traps the design has to handle.
 
-### Keycloak (reference IdP, used in compose and tests)
+### Keycloak
+Checked against Keycloak 26 while building phases 2 and 3; the automated tests no longer run it.
 - Realm `ferroacs`. Client `ferroacs-ui`: confidential, standard flow, redirect
   `<public_url>/auth/oidc/<id>/callback`, post-logout redirect `<public_url>/login`, back-channel
   logout URL `<public_url>/auth/oidc/<id>/backchannel-logout` with "session required" on.
   (`<id>` is the provider id in ferroacs config; the same applies to every IdP below.)
 - Client `ferroacs-cli`: public, standard flow + **OAuth 2.0 Device Authorization Grant**
-  enabled, redirect `http://127.0.0.1/*`. *To verify in phase 3 (e2e 8):* that Keycloak matches
-  this entry for an arbitrary loopback port as RFC 8252 §7.3 asks. If it doesn't, the entry needs
-  an explicit port wildcard, and the guide must say so.
+  enabled, redirect `http://127.0.0.1/*`. Keycloak 26 matches this entry for any loopback port,
+  as RFC 8252 §7.3 asks. Users need the `offline_access` realm role (part of the default
+  roles) for the CLI's `offline_access` scope.
 - Audience mapper on `ferroacs-cli` adding `ferroacs-api` to the access token `aud`.
-- Under docker compose, Keycloak cannot reach ferroacs at `<public_url>` (`localhost` inside
-  the Keycloak container is Keycloak itself). There the back-channel URL uses the compose
-  service name instead: `http://ferroacs:8080/auth/oidc/<id>/backchannel-logout` (§9).
+- The back-channel logout URL must be one Keycloak can reach: in containers, `localhost` is
+  Keycloak itself.
 - Group membership mapper → claim `groups`, "full group path" off, added to ID and access token.
 
 ### Microsoft Entra ID
@@ -613,58 +641,30 @@ provider-specific traps the design has to handle.
 
 ## 9. Local development (docker compose)
 
-A `keycloak` service under compose profile `oidc`:
+A `mock-oauth2` service under compose profile `oidc` runs navikt's
+[mock-oauth2-server](https://github.com/navikt/mock-oauth2-server), pinned by digest, on port
+8180 (`just run` serves ferroacs on 8081). It is a mock: its sign-in page takes any username
+without a password, and it checks neither client secrets nor redirect URIs. It must stay on
+loopback and never be used for anything real.
 
-```yaml
-  keycloak:
-    profiles: [oidc]
-    image: quay.io/keycloak/keycloak:26.0
-    command: start-dev --import-realm
-    environment:
-      KC_BOOTSTRAP_ADMIN_USERNAME: admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
-      KC_HOSTNAME: http://localhost:${FERROACS_KEYCLOAK_PORT:-8180}
-      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
-    volumes:
-      - ./docker/keycloak/ferroacs-realm.json:/opt/keycloak/data/import/ferroacs-realm.json:ro
-      - ./docker/keycloak/partners-realm.json:/opt/keycloak/data/import/partners-realm.json:ro
-    ports:
-      - "127.0.0.1:${FERROACS_KEYCLOAK_PORT:-8180}:8080"
-```
+`docker/mock-oauth2/config.json` gives the issuers `staff` and `partners` their users. Each gets
+`preferred_username`, `name`, `groups`, and what `ferroacs login` needs on its access token:
+`ferroacs-api` in `aud` next to the client's id (with `azp` naming the client) and a `scope`.
 
-The port is 8180 because `just run` serves ferroacs on 8081. Phase 4 adds
-`extra_hosts: ["host.docker.internal:host-gateway"]`, so that Keycloak can reach a test server on
-the host (§10).
+| Issuer | Username | Group | Purpose |
+|---|---|---|---|
+| `staff` | `alice` | ferroacs-admins | admin |
+| `staff` | `oscar` | ferroacs-operators | operator |
+| `staff` | `rita` | ferroacs-readers | read-only |
+| `staff` | `nora` | — | no role → must be rejected |
+| `partners` | `paula` | ferroacs-readers | read-only via the second provider |
+| `partners` | `alice` | ferroacs-readers | same username as `staff`'s `alice` |
 
-`docker/keycloak/ferroacs-realm.json` ships the two clients, the audience/group mappers, the
-groups `ferroacs-admins`/`ferroacs-operators`/`ferroacs-readers` and test users. The redirect
-URIs of `ferroacs-ui` cover compose (`localhost:8080`) and `just run` (`127.0.0.1:8081`). From
-phase 4 the client's back-channel logout URL is
-`http://ferroacs:8080/auth/oidc/staff/backchannel-logout` (the compose service, reachable from
-the Keycloak container), not the browser-facing `localhost` URL. The partners realm uses
-`/auth/oidc/partners/…`. With `just run` outside docker, back-channel logout does not reach
-ferroacs; everything else works.
-
-| User / password | Group | Purpose |
-|---|---|---|
-| `alice` / `alice` | ferroacs-admins | admin |
-| `oscar` / `oscar` | ferroacs-operators | operator |
-| `rita` / `rita` | ferroacs-readers | read-only |
-| `nora` / `nora` | — | no role → must be rejected |
-
-A second realm, `docker/keycloak/partners-realm.json` (realm `partners`, same clients and
-groups), exercises multi-provider behaviour:
-
-| User / password | Group | Purpose |
-|---|---|---|
-| `paula` / `paula` | ferroacs-readers | read-only via the second provider |
-| `alice` / `alice2` | ferroacs-readers | username collision with `staff`'s `alice` |
-
-`config/docker-oidc.toml` configures two providers: `staff` (realm `ferroacs`) and `partners`
-(realm `partners`, `username_prefix = "partner-"`), each with `issuer = http://localhost:8180/realms/<realm>`
-and `discovery_url = http://keycloak:8080/…` (the issuer hostname problem from §2).
-`just oidc-up` starts the profile, mounting that file into the ferroacs container. `just run`
-outside docker talks to `localhost:8180` directly.
+`config/docker-oidc.toml` configures both providers with
+`issuer = http://localhost:8180/<issuer>`. The mock names itself after the address it is asked at,
+so `just oidc-up` adds `docker-compose.oidc.yml`, which puts it in ferroacs's network namespace:
+the browser and the server then reach it at the same URL. `just run` outside docker talks to
+`localhost:8180` directly. The mock has no device grant; `ferroacs login --no-browser` works.
 
 ## 10. Testing
 
@@ -685,28 +685,37 @@ RFC 9207 `iss` handling (mismatch rejected, required when advertised); `username
 **e2e against an in-process IdP** (`crates/ferroacs-server/tests/e2e/oidc_flow.rs`) runs the
 login flow, its protections and the cut-over in the ordinary test suite, without docker.
 
-**e2e against Keycloak** (`crates/ferroacs-server/tests/e2e/oidc.rs`). The rest of the e2e suite
-runs on nix-managed Postgres without docker, so these tests are gated on
-`FERROACS_E2E_KEYCLOAK_URL` and are skipped (with a printed notice) when it is unset. A
-separate CI job starts the `keycloak` service and sets it (`just e2e-oidc` locally).
+**API and CLI against the same IdP** (`tests/e2e/oidc_api.rs`): bearer resolution, `auth/config`
+and `ferroacs login` (loopback, device, refresh, revocation, provider choice). `ferroacs login`
+is tested only here: scenarios 7, 8 and 17.
 
-The test server listens on a random port, which the realm JSON cannot hold. Each test therefore
-registers UI clients of its own through the Keycloak admin REST API, copied from the realm's
-`ferroacs-ui`, with its redirect and post-logout URIs. Tests do not share client settings, so
-they can run in parallel.
+**e2e against an external IdP** (`crates/ferroacs-server/tests/e2e/oidc.rs`) runs UI login and
+API access tokens against mock-oauth2-server. The rest of the e2e suite runs on nix-managed
+Postgres without docker, so these tests are gated on `FERROACS_E2E_OIDC_URL` and are skipped
+(with a printed notice) when it is unset. A separate CI job starts the `mock-oauth2` service and
+sets it (`just e2e-oidc` locally).
 
-Back-channel logout (phase 4) needs Keycloak to reach the test server, and the shared harness
-does not allow that (`tests/e2e/common/mod.rs` binds `127.0.0.1:0`, a random loopback port):
-- Those tests start the server on `0.0.0.0:0`. The Keycloak container reaches it at
-  `host.docker.internal:<port>` (`extra_hosts`, §9), and `oidc.public_url` is set to that URL.
-- On a Linux host, `host.docker.internal` only resolves inside containers, while every
-  redirect the test client follows (callback, `return_to`, post-logout) is built on
-  `public_url`. The test `reqwest` client therefore maps the name to the loopback address with
-  `ClientBuilder::resolve("host.docker.internal", 127.0.0.1:<port>)`.
+The mock needs no client registration, and a test says on its sign-in page who signs in and with
+which claims. The tests use issuers of their own (`e2e-staff`, `e2e-partners`), which the
+development configuration says nothing about, so they can run in parallel. Because the mock
+accepts any client secret and redirect URI, those checks rest on the in-process IdP. Neither
+shows how Keycloak, Entra or Auth0 behave (§8).
+
+The mock does send whatever claims it is told to, so the same file also runs tokens shaped like
+Entra's (`oid` beside a per-application `sub`, `scp`, app roles) and Auth0's (`auth0|…`
+subjects, a namespaced roles claim, no profile claims in access tokens). Those cover the shapes
+in §8, not whether the providers send them.
+
+**Scripted answers** (`crates/ferroacs-cli/tests/provider_answers.rs`): `ferroacs` against a
+[WireMock](https://github.com/LukeMathWalker/wiremock-rs) server, without docker, for device
+polling (`slow_down`, server errors, final errors, an expiring code) and logout at a provider
+without a revocation endpoint.
+
+Back-channel logout (phase 4) is tested with the in-process IdP sending the `logout_token`.
 
 Scenarios, all headless with `reqwest` (cookie store on, redirects followed manually):
-1. **UI login:** `GET /auth/oidc/staff/login` → follow to Keycloak → parse `#kc-form-login` action →
-   POST `alice`/`alice` → follow to `/auth/oidc/staff/callback` → `ferroacs_ui` cookie set →
+1. **UI login:** `GET /auth/oidc/staff/login` → follow to the IdP → sign in as `alice` → follow
+   to `/auth/oidc/staff/callback` → `ferroacs_ui` cookie set →
    authenticated `/api/v1/whoami` returns `alice`, role `admin`. `POST /api/v1/login` with any
    password gets `403`.
 2. **Role mapping:** `oscar` → operator, `rita` → read-only (write call → 403), `nora` → login
@@ -717,13 +726,14 @@ Scenarios, all headless with `reqwest` (cookie store on, redirects followed manu
    `true`. A pre-created `admin` is never linked by username. `user create --oidc-subject` links directly.
 4. **Login CSRF / replay:** callback with a valid `state` but another browser's cookie → rejected;
    replaying the same callback URL → rejected.
-5. **RP-initiated logout:** `logout()` → follow the returned URL → Keycloak SSO session gone
-   (a new `/auth/oidc/staff/login` shows the login form again) and the old cookie gets 401.
-6. **Back-channel logout:** log in, then end the user's sessions through the Keycloak admin
-   API → Keycloak POSTs `logout_token` → the ferroacs session cookie gets 401.
+5. **RP-initiated logout:** `logout()` → follow the returned URL → back at `/login`, and the old
+   cookie gets 401.
+6. **Back-channel logout:** log in, then have the IdP POST a `logout_token` → the ferroacs
+   session cookie gets 401.
 7. **CLI device flow:** start the device grant through the CLI library with `--device`;
    the test opens `verification_uri_complete`, logs in and approves; the CLI receives tokens
-   and `whoami` works; tokens expire / refresh path exercised with a short realm token lifetime.
+   and `whoami` works; tokens expire / refresh path exercised with a short token lifetime on the
+   test's client.
 8. **CLI loopback:** run `ferroacs login --no-browser`, which prints the URL; the test drives it
    and the CLI's loopback listener completes.
 9. **API bearer:** an access token without the `ferroacs-api` audience gets 401; Basic gets 401
@@ -731,30 +741,30 @@ Scenarios, all headless with `reqwest` (cookie store on, redirects followed manu
    unlinked user gets `403 not_provisioned` even with `jit = true`. The UI's ID token (taken
    from `ui_sessions.id_token` after scenario 1) sent as `Bearer` gets 401.
 10. **Scope map:** with a `scope_map` entry for `ferroacs-operators` → a test unit type, `oscar`
-    gets exactly that scope after login. Removing him from the group in Keycloak (admin API)
+    gets exactly that scope after login. Removing him from the group at the IdP
     drops the scope at his next login/request, and editing his scopes through the API gets `409`.
 11. **Sessions:** admin lists `alice`'s sessions, revokes one → that cookie gets 401, the other
     stays valid; `user sessions --revoke-all` ends the rest.
-12. **API token lifetime:** creating a token without `days` or beyond
-    `api_token_max_days` gets 400.
+12. **API token lifetime:** creating a token with a UI session gets 403; with an API token,
+    leaving out `days` or going beyond `api_token_max_days` gets 400.
 13. **Two providers:** the login page shows both buttons. `paula` logs in through `partners` and
-    gets read-only from `partners`' `role_map`. Bearer tokens from both realms resolve to the
-    right users, and a token from an unconfigured realm gets 401.
+    gets read-only from `partners`' `role_map`. Bearer tokens from both issuers resolve to the
+    right users, and a token from an unconfigured issuer gets 401.
 14. **Mix-up:** start a login at `staff`, then deliver the code/state to
     `/auth/oidc/partners/callback` → rejected; a callback whose `iss` parameter names the other
-    realm → rejected.
+    issuer → rejected.
 15. **Username collision:** on a fresh database, `staff`'s `alice` logs in first. Then, with
     `partners`' `username_prefix` set to `""` and `jit = true`, `partners`' `alice` (not linked
     yet) gets `username_taken`, no user is created, and `staff`'s `alice` is unchanged. With the
     prefix restored, the same login creates `partner-alice`. (Once an identity is linked, it
     resolves by `(iss, sub)` and never reaches this check, so the collision must be tested
     before the first linked login.)
-16. **Back-channel isolation:** log out `paula` through the `partners` realm admin API → only
+16. **Back-channel isolation:** log out `paula` with a `logout_token` from `partners` → only
     her session ends, and a `staff` session for the same browser test stays valid.
 17. **CLI provider choice:** `ferroacs login --no-browser` without `--provider` fails with the
     list of ids when two providers have a `cli` table, and works with `--provider partners`.
 
-No real browser (Playwright) is needed: Keycloak's login is a plain HTML form. A single
+No real browser (Playwright) is needed: the login pages are plain HTML forms. A single
 optional browser smoke test can come later.
 
 ## 11. Implementation phases
@@ -803,7 +813,7 @@ where access control depends on it.
   bootstrap, password sessions and logins or passwords on users; API token
   max lifetime (§3, §5). The startup warning that OIDC login is not active goes away. Until
   phase 3 the CLI and API clients use API tokens.
-- Keycloak compose profile with both realms, and the CI job that runs the gated e2e tests (§9, §10).
+- Compose profile for a development IdP, and the CI job that runs the gated e2e tests (§9, §10).
 - Unit tests: RFC 9207 `iss`, `return_to`, role mapping, binding rules, concurrent JIT,
   `username_prefix`/`username_taken`.
 - With or without OIDC: HTTP Basic is removed from the API and the CLI, `401` asks for
@@ -816,6 +826,7 @@ where access control depends on it.
 - CLI: OIDC login for `ferroacs login [--provider]` (loopback and device flow), and refresh
   tokens in the credentials file that phase 2 introduced (§5).
 - Verify Keycloak's loopback port matching (§8).
+- Unit tests: provider choice, the loopback answer, device polling, the credentials file.
 
 ### Phase 4: Back-channel logout
 - `POST /auth/oidc/{id}/backchannel-logout` with `jti` replay protection (§6).
@@ -853,6 +864,8 @@ All resolved during review (2026-11-29). No open questions remain.
 | JIT / renaming from bearer access tokens (code review) | **No.** Bearer tokens only resolve linked users, and never rename. Access tokens often lack profile claims (§3). |
 | REST password login, user provisioning without passwords (code review) | `POST /api/v1/login` gets `403` while OIDC is on. Users API/UI/CLI take `oidc: {provider, subject}` instead of a password (§3). |
 | JWT library or own verification (phase 1 review) | **`jsonwebtoken`** with the RustCrypto backend. Algorithm allowlists and claim checks stay in ferroacs; symmetric keys and RSA keys under 2048 bits are ignored (§6). |
+| External test IdP (phase 3 review) | **navikt's mock-oauth2-server** replaces Keycloak: one light container for several issuers. It has no device grant and checks neither client secrets nor redirect URIs; the in-process IdP covers those, and `ferroacs login` is tested only there (§10). |
+| API tokens from a sign-in (phase 3 review) | **Refused** (`403`) for IdP access tokens and, changing phase 2, for UI sessions: a token would outlive either by far. Capping its expiry would only give one that dies within hours or minutes. Scripts get tokens from `ferroacs-server token create` (§5). |
 | `typ: application/at+jwt` (phase 1 review) | **Accepted**, as RFC 9068 §4 requires (§6). |
 | Signature algorithms for ID tokens (phase 1 review) | **`ui.algorithms`**, default `RS256` and `ES256`, built in phase 2 (§2, §4). |
 | Access held under an old identity (phase 1 review) | Relinking or unlinking **deletes the user's sessions and API tokens** (§3). |

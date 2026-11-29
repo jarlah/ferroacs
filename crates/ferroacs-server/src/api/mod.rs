@@ -1,6 +1,6 @@
 //! REST/JSON API `/api/v1` (ADR-0010), replacing the FreeACS SOAP web service and used by the
-//! CLI. Authentication: bearer API token (personal, or from `POST /api/v1/login/token`) or the
-//! UI session cookie. HTTP Basic is not accepted.
+//! CLI. Authentication: bearer API token (personal, or from `POST /api/v1/login/token`), with
+//! OIDC an IdP access token, or the UI session cookie. HTTP Basic is not accepted.
 
 pub mod handlers;
 
@@ -18,6 +18,8 @@ use ferroacs_storage::users::{self, Authority, Role, User};
 use serde_json::json;
 
 use crate::app::AppState;
+use crate::oidc::resolve::{ResolveError, resolve_bearer};
+use crate::oidc::{Providers, TokenError, looks_like_jwt};
 
 pub const UI_COOKIE: &str = "ferroacs_ui";
 
@@ -208,10 +210,53 @@ pub async fn principal(pool: &sqlx::PgPool, user: User) -> Result<Principal, Sto
     users::principal(pool, user).await
 }
 
+/// The user of an access token from an IdP.
+async fn idp_user(
+    state: &AppState,
+    providers: &Providers,
+    token: &str,
+) -> Result<(User, Authority), ApiError> {
+    let invalid = || ApiError(StatusCode::UNAUTHORIZED, "invalid access token".into());
+    let verified = providers
+        .verify_access_token(token)
+        .await
+        .map_err(|e| match e {
+            TokenError::Unavailable(id) => ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("OIDC provider {id} is unavailable"),
+            ),
+            // Anyone can send these, so they are not worth more than a debug line.
+            TokenError::Invalid(reason) => {
+                tracing::debug!(%reason, "access token refused");
+                invalid()
+            }
+        })?;
+    let provider = providers.get(&verified.provider).ok_or_else(invalid)?;
+    let user = resolve_bearer(&state.pool, provider, &verified)
+        .await
+        .map_err(|e| match e {
+            ResolveError::Denied(failure) => {
+                tracing::info!(provider = %provider.id, subject = ?verified.subject.as_str(), failure = failure.code(), "access token of someone ferroacs does not let in");
+                ApiError(
+                    StatusCode::FORBIDDEN,
+                    format!("{}: {}", failure.code(), failure.message()),
+                )
+            }
+            ResolveError::Storage(e) => e.into(),
+        })?;
+    Ok((user, Authority::Identity(verified.identity())))
+}
+
 async fn resolve(state: &AppState, parts: &Parts) -> Result<Option<(User, Authority)>, ApiError> {
     let pool = &state.pool;
     let idp_only = state.config.oidc.is_some();
     if let Some(token) = bearer(&parts.headers) {
+        // API tokens have no `.`, so the two cannot be confused.
+        if let Some(providers) = &state.oidc
+            && looks_like_jwt(token)
+        {
+            return Ok(Some(idp_user(state, providers, token).await?));
+        }
         return match users::user_for_token(pool, token, idp_only).await? {
             Some(id) => Ok(Some((
                 users::get(pool, id).await?,
