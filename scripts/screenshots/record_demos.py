@@ -249,7 +249,8 @@ def run_cli(*args):
     env["FERROACS_CREDENTIALS"] = os.path.join(ROOT, "target", "shots", "credentials.json")
     subprocess.run(
         [cli, "login", "--username", "admin"],
-        env={**env, "FERROACS_PASSWORD": "admin-pass"},
+        env=env,
+        input=b"admin-pass",
         capture_output=True,
         check=True,
     )

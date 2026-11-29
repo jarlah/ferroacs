@@ -1,179 +1,16 @@
 //! UI login through OIDC against an in-process IdP (design/OIDC.md §2–§4): the authorization
 //! code flow and its protections, how identities become users, logout, and what is switched
-//! off while OIDC is on. `oidc` runs the same flows against Keycloak.
+//! off while OIDC is on. `oidc` runs the same flows against an external mock.
 use crate::common;
 use crate::common::browser::{Browser, location, login_error, param};
+use crate::common::idp::{Idp, SECRET};
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode as AxumStatus};
-use axum::routing::{get, post};
-use axum::{Form, Json, Router};
-use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ferroacs_model::ids::{ProviderId, Username};
 use ferroacs_server::Config;
 use ferroacs_storage::users::{self, Authority, OidcIdentity, Role, User};
 use reqwest::{Method, StatusCode, Url, header};
-use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-
-/// With characters that `client_secret_basic` has to form-encode.
-const SECRET: &str = "s3cret +&:%/=";
-
-// ---- a small IdP --------------------------------------------------------------------------
-
-struct Signer(EcdsaKeyPair);
-
-impl Signer {
-    fn new() -> Self {
-        let rng = SystemRandom::new();
-        let alg = &ECDSA_P256_SHA256_FIXED_SIGNING;
-        let doc = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
-        Self(EcdsaKeyPair::from_pkcs8(alg, doc.as_ref(), &rng).unwrap())
-    }
-
-    fn jwk(&self) -> Value {
-        let point = &self.0.public_key().as_ref()[1..];
-        json!({"kty": "EC", "crv": "P-256", "kid": "k1", "use": "sig",
-               "x": URL_SAFE_NO_PAD.encode(&point[..32]),
-               "y": URL_SAFE_NO_PAD.encode(&point[32..])})
-    }
-
-    fn sign(&self, claims: &Value) -> String {
-        let b64 = |v: &Value| URL_SAFE_NO_PAD.encode(v.to_string());
-        let header = json!({"alg": "ES256", "kid": "k1", "typ": "JWT"});
-        let signed = format!("{}.{}", b64(&header), b64(claims));
-        let signature = self
-            .0
-            .sign(&SystemRandom::new(), signed.as_bytes())
-            .unwrap();
-        format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature))
-    }
-}
-
-/// An authorization code waiting to be exchanged.
-struct Grant {
-    challenge: String,
-    redirect_uri: String,
-    id_token: String,
-}
-
-#[derive(Default)]
-struct IdpState {
-    codes: HashMap<String, Grant>,
-    issued: u32,
-}
-
-#[derive(Clone)]
-struct Idp {
-    base: String,
-    key: Arc<Signer>,
-    state: Arc<Mutex<IdpState>>,
-}
-
-impl Idp {
-    async fn start() -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let idp = Self {
-            base: format!("http://{}", listener.local_addr().unwrap()),
-            key: Arc::new(Signer::new()),
-            state: Arc::default(),
-        };
-        let app = Router::new()
-            .route("/.well-known/openid-configuration", get(discovery))
-            .route("/jwks", get(jwks))
-            .route("/token", post(token))
-            .with_state(idp.clone());
-        tokio::spawn(async move { axum::serve(listener, app).await });
-        idp
-    }
-
-    /// What the IdP does once the person has signed in: takes the authorization request and
-    /// returns a code. The ID token holds `claims` over the defaults; `null` removes one.
-    fn authorize(&self, request: &Url, claims: &Value) -> String {
-        let query: HashMap<_, _> = request.query_pairs().into_owned().collect();
-        let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        let mut id = json!({
-            "iss": self.base, "aud": query["client_id"], "nonce": query["nonce"],
-            "iat": now, "exp": now + 300, "sub": "sub-1", "sid": "sid-1",
-        });
-        let map = id.as_object_mut().unwrap();
-        for (k, v) in claims.as_object().unwrap() {
-            if v.is_null() {
-                map.remove(k);
-            } else {
-                map.insert(k.clone(), v.clone());
-            }
-        }
-        let mut s = self.state.lock().unwrap();
-        s.issued += 1;
-        let code = format!("code-{}", s.issued);
-        s.codes.insert(
-            code.clone(),
-            Grant {
-                challenge: query["code_challenge"].clone(),
-                redirect_uri: query["redirect_uri"].clone(),
-                id_token: self.key.sign(&id),
-            },
-        );
-        code
-    }
-}
-
-async fn discovery(State(idp): State<Idp>) -> Json<Value> {
-    let base = &idp.base;
-    Json(json!({
-        "issuer": base,
-        "jwks_uri": format!("{base}/jwks"),
-        "authorization_endpoint": format!("{base}/authorize"),
-        "token_endpoint": format!("{base}/token"),
-        "end_session_endpoint": format!("{base}/logout"),
-        "authorization_response_iss_parameter_supported": true,
-    }))
-}
-
-async fn jwks(State(idp): State<Idp>) -> Json<Value> {
-    Json(json!({ "keys": [idp.key.jwk()] }))
-}
-
-/// Checks the client like a strict IdP: Basic authentication, a code used once, its redirect
-/// URI and PKCE.
-async fn token(
-    State(idp): State<Idp>,
-    headers: HeaderMap,
-    Form(form): Form<HashMap<String, String>>,
-) -> Result<Json<Value>, (AxumStatus, Json<Value>)> {
-    let refuse = |error: &str| (AxumStatus::BAD_REQUEST, Json(json!({ "error": error })));
-    let encode = |v: &str| -> String { form_urlencoded::byte_serialize(v.as_bytes()).collect() };
-    let expected = format!(
-        "Basic {}",
-        STANDARD.encode(format!("{}:{}", encode("ferroacs-ui"), encode(SECRET)))
-    );
-    if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
-        return Err(refuse("invalid_client"));
-    }
-    let grant = form
-        .get("code")
-        .and_then(|c| idp.state.lock().unwrap().codes.remove(c))
-        .ok_or_else(|| refuse("invalid_grant"))?;
-    let verifier = form.get("code_verifier").map_or("", String::as_str);
-    if URL_SAFE_NO_PAD.encode(Sha256::digest(verifier)) != grant.challenge
-        || form.get("redirect_uri") != Some(&grant.redirect_uri)
-        || form.get("grant_type").map(String::as_str) != Some("authorization_code")
-    {
-        return Err(refuse("invalid_grant"));
-    }
-    Ok(Json(json!({
-        "access_token": "unused", "token_type": "Bearer", "id_token": grant.id_token,
-    })))
-}
 
 // ---- the login flow ------------------------------------------------------------------------
 
@@ -548,10 +385,7 @@ async fn bad_id_tokens_and_refused_codes_sign_nobody_in(pool: PgPool) {
         assert_eq!(to, login_error("login_failed"), "{bad}");
     }
     // Signed with a key the provider does not publish.
-    let forger = Idp {
-        key: Arc::new(Signer::new()),
-        ..idp.clone()
-    };
+    let forger = idp.with_another_key();
     let to = sign_in(
         &mut browser,
         &forger,
@@ -1039,28 +873,49 @@ async fn api_tokens_must_expire_while_oidc_is_on(pool: PgPool) {
         let r = browser.send(request).await;
         (r.status(), r.json::<Value>().await.unwrap())
     };
+    // The UI session, which lasts hours, creates no token that would last for days.
+    for body in [json!({"name": "t"}), json!({"name": "t", "days": 1})] {
+        let (status, v) = create(&mut browser, body.clone(), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let error = v["error"].as_str().unwrap();
+        assert!(error.contains("ferroacs-server token create"), "{error}");
+    }
+    assert_eq!(count(&pool, "api_tokens").await, 0);
+
+    // As `ferroacs-server token create` makes one.
+    let alice = user(&pool, "alice").await.unwrap().0;
+    let operators = ferroacs_server::api::new_token_secret();
+    let expires = time::OffsetDateTime::now_utc() + time::Duration::days(30);
+    users::create_token(
+        &pool,
+        alice.id,
+        "operator's",
+        &operators,
+        Some(expires),
+        &Authority::Standing,
+    )
+    .await
+    .unwrap();
     for body in [
         json!({"name": "t"}),
         json!({"name": "t", "days": 0}),
         json!({"name": "t", "days": 31}),
     ] {
-        let (status, v) = create(&mut browser, body.clone(), None).await;
+        let (status, v) = create(&mut browser, body.clone(), Some(&operators)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(v["error"], "days must be between 1 and 30");
     }
-    let (status, short) = create(&mut browser, json!({"name": "short", "days": 2}), None).await;
+    let body = json!({"name": "short", "days": 2});
+    let (status, short) = create(&mut browser, body, Some(&operators)).await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = create(&mut browser, json!({"name": "long", "days": 30}), None).await;
+    let body = json!({"name": "long", "days": 30});
+    let (status, _) = create(&mut browser, body, Some(&operators)).await;
     assert_eq!(status, StatusCode::OK);
 
     // A token cannot be used to outlive itself.
     let short = short["token"].as_str().unwrap();
-    let (status, _) = create(
-        &mut browser,
-        json!({"name": "child", "days": 30}),
-        Some(short),
-    )
-    .await;
+    let body = json!({"name": "child", "days": 30});
+    let (status, _) = create(&mut browser, body, Some(short)).await;
     assert_eq!(status, StatusCode::OK);
     let days: Vec<(String, f64)> = sqlx::query_as(
         "SELECT name, (extract(epoch FROM expires_at - now()) / 86400)::float8
@@ -1069,11 +924,10 @@ async fn api_tokens_must_expire_while_oidc_is_on(pool: PgPool) {
     .fetch_all(&pool)
     .await
     .unwrap();
-    for ((name, days), expected) in days.iter().zip([2.0, 30.0, 2.0]) {
+    for ((name, days), expected) in days.iter().zip([30.0, 2.0, 30.0, 2.0]) {
         assert!((days - expected).abs() < 0.01, "{name}: {days}");
     }
     // A token from before OIDC keeps working, and what it makes still has to expire.
-    let alice = user(&pool, "alice").await.unwrap().0;
     users::create_token(
         &pool,
         alice.id,

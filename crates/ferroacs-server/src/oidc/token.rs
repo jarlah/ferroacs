@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ferroacs_model::api::OidcIdentity;
 use ferroacs_model::ids::{OidcSubject, ProviderId};
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
@@ -68,6 +69,16 @@ pub struct VerifiedToken {
     /// Value of the provider's `claims.subject`.
     pub subject: OidcSubject,
     pub claims: Map<String, Value>,
+}
+
+impl VerifiedToken {
+    /// Who the token is for, as users are linked.
+    pub fn identity(&self) -> OidcIdentity {
+        OidcIdentity {
+            issuer: self.issuer.clone(),
+            subject: self.subject.clone(),
+        }
+    }
 }
 
 /// Cheap test that tells JWTs apart from ferroacs API tokens (which contain no `.`).

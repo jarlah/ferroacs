@@ -9,10 +9,10 @@ echo $! > target/shots/server.pid
 sleep 3
 ./target/debug/ferroacs-sim load --acs http://127.0.0.1:18080/cwmp --devices 400 --rate 200 --duration 4 >/dev/null 2>&1
 ./target/debug/ferroacs-sim load --acs http://127.0.0.1:18080/cwmp --devices 400 --rate 200 --duration 3 >/dev/null 2>&1
-export FERROACS_URL=http://127.0.0.1:18080 FERROACS_USER=admin FERROACS_PASSWORD=admin-pass
+export FERROACS_URL=http://127.0.0.1:18080
 export FERROACS_CREDENTIALS=target/shots/credentials.json
 F=./target/debug/ferroacs
-$F login >/dev/null
+echo admin-pass | $F login --username admin >/dev/null
 $F profile set-param 1 Device.WiFi.SSID.1.SSID "ferro-guest" >/dev/null
 $F group create 1 "all devices" >/dev/null
 printf 'FERROACS-SIM-FW:2.0.0\nfirmware bytes' > target/shots/fw.bin

@@ -7,6 +7,8 @@
 )]
 
 pub mod browser;
+pub mod cli;
+pub mod idp;
 
 use ferroacs_server::Config;
 use ferroacs_server::config::{AuthMode, Registration};

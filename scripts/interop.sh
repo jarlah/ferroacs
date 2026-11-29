@@ -56,7 +56,7 @@ FERROACS_ADMIN_PASSWORD=$PASS RUST_LOG=info,sqlx=warn \
   ./target/debug/ferroacs-server --config tests/interop/ferroacs.toml > "$OUT/ferroacs.log" 2>&1 &
 PIDS+=($!)
 wait_for 60 "ferroacs ready" 'curl -fs $API/readyz'
-FERROACS_PASSWORD=$PASS CLI login --username admin > /dev/null
+printf '%s' "$PASS" | CLI login --username admin > /dev/null
 
 echo "== CWMP: SimulaTR69"
 SERIAL_NUMBER=INTEROP0001 DATAMODEL_PATH=tests/interop/simulatr69-tr181.csv STATE_PATH="$OUT/simula-state.json" \

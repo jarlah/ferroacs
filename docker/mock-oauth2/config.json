@@ -1,0 +1,118 @@
+{
+  "interactiveLogin": true,
+  "rotateRefreshToken": true,
+  "tokenCallbacks": [
+    {
+      "issuerId": "staff",
+      "tokenExpiry": 300,
+      "requestMappings": [
+        {
+          "requestParam": "subject",
+          "match": "alice",
+          "claims": {
+            "preferred_username": "${subject}",
+            "name": "Alice Admin",
+            "groups": [
+              "ferroacs-admins"
+            ],
+            "aud": [
+              "${clientId}",
+              "ferroacs-api"
+            ],
+            "azp": "${clientId}",
+            "scope": "openid"
+          }
+        },
+        {
+          "requestParam": "subject",
+          "match": "oscar",
+          "claims": {
+            "preferred_username": "${subject}",
+            "name": "Oscar Operator",
+            "groups": [
+              "ferroacs-operators"
+            ],
+            "aud": [
+              "${clientId}",
+              "ferroacs-api"
+            ],
+            "azp": "${clientId}",
+            "scope": "openid"
+          }
+        },
+        {
+          "requestParam": "subject",
+          "match": "rita",
+          "claims": {
+            "preferred_username": "${subject}",
+            "name": "Rita Reader",
+            "groups": [
+              "ferroacs-readers"
+            ],
+            "aud": [
+              "${clientId}",
+              "ferroacs-api"
+            ],
+            "azp": "${clientId}",
+            "scope": "openid"
+          }
+        },
+        {
+          "requestParam": "subject",
+          "match": "nora",
+          "claims": {
+            "preferred_username": "${subject}",
+            "name": "Nora Norole",
+            "groups": [],
+            "aud": [
+              "${clientId}",
+              "ferroacs-api"
+            ],
+            "azp": "${clientId}",
+            "scope": "openid"
+          }
+        }
+      ]
+    },
+    {
+      "issuerId": "partners",
+      "tokenExpiry": 300,
+      "requestMappings": [
+        {
+          "requestParam": "subject",
+          "match": "paula",
+          "claims": {
+            "preferred_username": "${subject}",
+            "name": "Paula Partner",
+            "groups": [
+              "ferroacs-readers"
+            ],
+            "aud": [
+              "${clientId}",
+              "ferroacs-api"
+            ],
+            "azp": "${clientId}",
+            "scope": "openid"
+          }
+        },
+        {
+          "requestParam": "subject",
+          "match": "alice",
+          "claims": {
+            "preferred_username": "${subject}",
+            "name": "Alice Contractor",
+            "groups": [
+              "ferroacs-readers"
+            ],
+            "aud": [
+              "${clientId}",
+              "ferroacs-api"
+            ],
+            "azp": "${clientId}",
+            "scope": "openid"
+          }
+        }
+      ]
+    }
+  ]
+}
