@@ -3,8 +3,8 @@
 Status: proposed (ADR-0018) · Tracks issue #2
 
 ferroacs does not become an identity provider. An operator points it at the IdP their
-organisation already runs (Keycloak, Microsoft Entra ID, Auth0, Okta, …) by configuring an
-issuer URL and client IDs. When OIDC is enabled it **replaces** local password login: the IdP
+organisation already runs (Keycloak, Microsoft Entra ID, Auth0, Okta, …) by configuring one or
+more issuer URLs and client IDs. When OIDC is enabled it **replaces** local password login: the IdP
 authenticates people, ferroacs authorises them (role from IdP claims, unit-type/profile scopes
 from its own database).
 
@@ -12,14 +12,16 @@ from its own database).
 
 | Topic | Decision |
 |---|---|
-| IdPs | One OIDC issuer per deployment, discovered via `/.well-known/openid-configuration`. |
+| IdPs | One or more OIDC providers (`[[oidc.providers]]`, e.g. staff Entra + contractor Auth0), each discovered via `/.well-known/openid-configuration` and configured independently (clients, claims, role/scope maps). Identities are stored as (issuer, subject). Mix-up protection: per-provider redirect URIs, provider bound to the login state, RFC 9207 `iss` check. |
 | UI | Backend-for-frontend: confidential client, authorization code + PKCE, server-side. Browser only ever holds the existing `ferroacs` session cookie. |
-| CLI | `ferroacs login`: loopback redirect + PKCE (RFC 8252), falls back to device authorization grant (RFC 8628). Public client. Tokens cached and refreshed locally. |
-| API | Accepts the IdP's **access token** (JWT) as `Bearer`, validated against the issuer's JWKS. Personal API tokens keep working. |
+| CLI | `ferroacs login [--provider <id>]`: loopback redirect + PKCE (RFC 8252), falls back to device authorization grant (RFC 8628). Public client. Tokens cached and refreshed locally. |
+| API | Accepts an IdP **access token** (JWT) as `Bearer`. It is routed to exactly one provider by its `iss` claim and validated against that provider's JWKS. Personal API tokens keep working, but new ones must expire within `api_token_max_days` (default 90). |
 | Local login | Disabled entirely when `[oidc]` is configured: no password form, no HTTP Basic, `FERROACS_ADMIN_PASSWORD` ignored. |
-| Bootstrap / recovery | `ferroacs-server user …` subcommands that write to the database directly (needs host access). |
-| Provisioning | Users must exist in ferroacs by default. `jit = true` creates them on first login. |
-| Roles | `admin`/`operator`/`read_only` mapped from a claim (`groups`, `roles`, …) on every login/request when `role_map` is set; otherwise the locally stored role applies. Scopes always stay local. |
+| Bootstrap / recovery | `ferroacs-server user …` / `token …` subcommands that write to the database directly. This is the only break-glass path. It needs container/DB access (`docker compose exec`, `kubectl exec`, or a one-off k8s Job), and there is no password fallback. |
+| Provisioning | Users must exist in ferroacs by default. `jit = true` creates them on first login. Linking an existing user by username is opt-in (`link_by_username`, off by default). |
+| Roles | `admin`/`operator`/`read_only` mapped from a claim (`groups`, `roles`, …) on every login/request when `role_map` is set (no match → deny). Without `role_map`, the stored role applies and JIT users get `default_role`. |
+| Scopes | Local by default. An optional `scope_map` makes the IdP authoritative for unit-type/profile scopes. |
+| Sessions | Admins can list and revoke a user's UI sessions (UI + server CLI). |
 | Logout | Local session removed + RP-initiated logout at the IdP + OIDC back-channel logout endpoint. |
 | Dev / test IdP | Keycloak in docker compose (profile `oidc`) with an imported realm; e2e tests drive real login/logout against it. |
 
@@ -27,48 +29,124 @@ from its own database).
 
 ```toml
 [oidc]
-issuer       = "https://idp.example.com/realms/ferroacs"   # must equal the `iss` claim
+public_url         = "https://acs.example.com"   # used to build redirect URIs; required
+session_hours      = 12                          # UI session lifetime, all providers
+api_token_max_days = 90                          # max lifetime of personal API tokens while OIDC is on
+
+# One [[oidc.providers]] block per IdP. The sub-tables below ([oidc.providers.ui], …) belong to
+# the provider block above them (standard TOML array-of-tables nesting).
+[[oidc.providers]]
+id           = "staff"                # [a-z0-9-]{1,32}, unique; used in URLs, env vars and --provider
+display_name = "Contoso"              # "Sign in with <display_name>"
+issuer       = "https://idp.example.com/realms/ferroacs"   # must equal the `iss` claim; unique
 # Optional: where to fetch discovery/JWKS when the issuer URL isn't reachable from the server
 # (docker compose: browser sees localhost:8081, the container sees keycloak:8080).
 # discovery_url = "http://keycloak:8080/realms/ferroacs/.well-known/openid-configuration"
-display_name = "Keycloak"            # "Sign in with <display_name>"
-public_url   = "https://acs.example.com"   # used to build redirect URIs; required
+# username_prefix = ""                # prepended to the username claim for this provider (§2.1)
 
-[oidc.ui]
-client_id     = "ferroacs-ui"
-# client_secret is read from FERROACS_OIDC_CLIENT_SECRET (never from the file)
-scopes        = ["openid", "profile", "email"]
-session_hours = 12
+[oidc.providers.ui]                   # optional; omit => this provider is not offered for UI login
+client_id = "ferroacs-ui"
+# client secret from FERROACS_OIDC_<ID>_CLIENT_SECRET (id upper-cased, '-' => '_'), never from the file
+scopes    = ["openid", "profile", "email"]
 
-[oidc.cli]
-client_id = "ferroacs-cli"           # public client, no secret
+[oidc.providers.cli]                  # optional; omit => `ferroacs login` cannot use this provider
+client_id = "ferroacs-cli"            # public client, no secret
 scopes    = ["openid", "offline_access", "profile"]   # + provider-specific API scope
 
-[oidc.api]
-audience = "ferroacs-api"            # required `aud` on bearer access tokens
-algorithms = ["RS256", "ES256"]      # allowlist; `none` and HS* are always rejected
+[oidc.providers.api]                  # optional; omit => bearer JWTs from this issuer are rejected
+audience   = "ferroacs-api"           # required `aud` on bearer access tokens
+algorithms = ["RS256", "ES256"]       # allowlist; `none` and HS* are always rejected
 
-[oidc.claims]
-subject  = "sub"                     # Entra: "oid" (sub is pairwise per application)
-username = "preferred_username"      # matched against users.username
+[oidc.providers.claims]
+subject  = "sub"                      # Entra: "oid" (sub is pairwise per application)
+username = "preferred_username"       # matched against users.username (after username_prefix)
 name     = "name"
-roles    = "groups"                  # Entra app roles: "roles"; Auth0: "https://ferroacs/roles"
+roles    = "groups"                   # Entra app roles: "roles"; Auth0: "https://ferroacs/roles"
+# scopes = "groups"                   # claim read by scope_map; defaults to `roles`
 
-[oidc.provisioning]
-jit = false                          # create unknown users on first login
+[oidc.providers.provisioning]
+jit              = false              # create unknown users on first login
+link_by_username = false              # bind an unlinked existing user by username claim (§3)
+default_role     = "read_only"        # role of JIT users; only valid when role_map is absent
 
-[oidc.role_map]                      # omit entirely => roles are managed locally
+[oidc.providers.role_map]             # omit entirely => roles are managed locally
 admin     = ["ferroacs-admins"]
 operator  = ["ferroacs-operators"]
 read_only = ["ferroacs-readers"]
+
+# Optional; omit entirely => scopes are managed locally (§3).
+[[oidc.providers.scope_map]]
+groups    = ["acs-vendor-x"]          # values of claims.scopes (defaults to claims.roles)
+unit_type = "HGW-1000"                # unit type name
+profile   = "default"                 # optional; omitted => the whole unit type
+
+# A second IdP, e.g. contractors. Only what differs is shown.
+[[oidc.providers]]
+id              = "partners"
+display_name    = "Partner login"
+issuer          = "https://partners.eu.auth0.com/"
+username_prefix = "partner-"
+
+[oidc.providers.ui]
+client_id = "…"
+
+[oidc.providers.claims]
+roles = "https://ferroacs/roles"
+
+[oidc.providers.role_map]
+read_only = ["ferroacs-readers"]
 ```
 
-`GET /api/v1/auth/config` (unauthenticated) exposes the non-secret parts (`issuer`, CLI
-`client_id`, CLI scopes, `audience`, `display_name`) so the CLI needs only the server URL.
+`GET /api/v1/auth/config` (unauthenticated) returns `providers: [{id, display_name, issuer, cli:
+{client_id, scopes}, audience}]` with only the non-secret parts, listing the providers that have
+a `cli` table. This means the CLI only needs the server URL.
 
-Startup fails fast if `[oidc]` is present but discovery cannot be fetched, the UI secret is
-missing, or `public_url` is not set. A running server re-fetches JWKS on an unknown `kid`
-(rate-limited, at most once per 30 s) and refreshes discovery/JWKS hourly.
+**Config validation (startup fails):** no providers; duplicate `id` or `issuer`; bad `id`
+charset; a provider with none of `ui`/`cli`/`api`; a missing UI client secret; no `public_url`;
+`default_role` set together with `role_map`; `link_by_username = true` on more than one
+provider.
+
+**Discovery at runtime:** each provider has its own discovery/JWKS cache. It re-fetches JWKS on
+an unknown `kid` (rate-limited to once per 30 s per provider) and refreshes hourly. If discovery
+for a provider fails at startup, the server still starts. That provider is marked
+*unavailable*: its login button is shown disabled, its bearer tokens get `503`, and it is
+retried with backoff. `/health` reports per-provider status without failing readiness, so one
+contractor IdP outage cannot take down staff login on a restart. Each failure is logged at
+`error`, so a misconfigured issuer is still visible right away.
+
+### 2.1 Multiple providers
+
+Most of the design is per provider. These rules cover how providers interact:
+
+- **Identity** is `(users.oidc_issuer, users.oidc_subject)`, keyed by issuer, not by `id`, so
+  renaming an `id` is safe. Changing a provider's `issuer` URL unlinks its users. Relink them
+  with `ferroacs-server user set-subject --provider …`. A ferroacs user is linked to at most one
+  provider identity.
+- **Usernames** are globally unique in ferroacs. The username claim gets the provider's
+  `username_prefix` before matching or creating. If JIT would create a username that already
+  exists and is linked to another identity, the login fails with `403 username_taken`, and a
+  `warn!` suggests setting `username_prefix`. `link_by_username` only matches *unlinked* users
+  and may be enabled on at most one provider, so the result never depends on which IdP someone
+  logs in through first.
+- **Mix-up protection** (one IdP tricking ferroacs into sending its code to another):
+  - Every provider has its own routes: `/auth/oidc/{id}/login`, `/auth/oidc/{id}/callback`,
+    `/auth/oidc/{id}/backchannel-logout`.
+  - `oidc_login_states.provider_id` records which provider a login started with. The callback
+    rejects a state whose provider is not the one in the path.
+  - If the authorization response carries `iss` (RFC 9207), it must equal the provider's
+    issuer. If the provider's discovery advertises `authorization_response_iss_parameter_supported`,
+    `iss` is required.
+  - The code is only ever exchanged at that provider's token endpoint, and the ID token's `iss`
+    must equal that provider's issuer.
+- **Bearer routing:** the server reads `iss` from the unverified JWT payload, picks the single
+  provider whose `issuer` matches exactly, and then validates fully with that provider's JWKS,
+  audience and algorithms. No match, or a provider without an `api` table, gives `401`. It never
+  tries several providers in turn.
+- **Sessions and logout:** `ui_sessions.oidc_issuer` records the provider of each session.
+  RP-initiated logout uses that provider's `end_session_endpoint`. Back-channel logout only
+  deletes sessions where `oidc_issuer` equals the provider of the endpoint it arrived on.
+- **Roles and scopes** come only from the provider the user logged in through. A user linked to
+  `partners` is evaluated against `partners`' `role_map`/`scope_map`.
 
 ## 3. Identity, provisioning and roles
 
@@ -76,18 +154,25 @@ missing, or `public_url` is not set. A running server re-fetches JWKS on an unkn
 
 ```sql
 ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
-ALTER TABLE users ADD COLUMN oidc_subject TEXT UNIQUE;          -- value of claims.subject
+ALTER TABLE users
+    ADD COLUMN oidc_issuer  TEXT,                   -- `iss` the subject belongs to
+    ADD COLUMN oidc_subject TEXT,                   -- value of claims.subject
+    ADD CONSTRAINT users_oidc_identity UNIQUE (oidc_issuer, oidc_subject),
+    ADD CONSTRAINT users_oidc_pair CHECK ((oidc_issuer IS NULL) = (oidc_subject IS NULL));
 
 ALTER TABLE ui_sessions
+    ADD COLUMN oidc_issuer   TEXT,          -- provider of this session (logout, back-channel)
     ADD COLUMN oidc_sid      TEXT,          -- IdP session id, for back-channel logout
-    ADD COLUMN oidc_subject  TEXT,
-    ADD COLUMN id_token      TEXT;          -- for id_token_hint on RP-initiated logout
-CREATE INDEX ON ui_sessions (oidc_sid) WHERE oidc_sid IS NOT NULL;
+    ADD COLUMN oidc_subject  TEXT,          -- raw `sub` of the ID token
+    ADD COLUMN id_token      TEXT,          -- for id_token_hint on RP-initiated logout
+    ADD COLUMN last_seen_at  TIMESTAMPTZ;   -- for the sessions list; updated at most every 5 min
+CREATE INDEX ON ui_sessions (oidc_issuer, oidc_sid) WHERE oidc_sid IS NOT NULL;
 
 -- Pending authorization requests. Nodes are stateless (ADR-0001), so the callback may hit
 -- another node than the one that started the login.
 CREATE TABLE oidc_login_states (
     state_hash    TEXT PRIMARY KEY,
+    provider_id   TEXT NOT NULL,            -- provider the flow started with (mix-up protection)
     browser_hash  TEXT NOT NULL,            -- binds the flow to the browser that started it
     nonce         TEXT NOT NULL,
     pkce_verifier TEXT NOT NULL,
@@ -103,41 +188,73 @@ Expired rows are swept by the existing maintenance task.
 
 ### Resolving a verified token to a ferroacs user
 
-Same function for the UI callback (ID token) and API bearer tokens (access token):
+Same function for the UI callback (ID token) and API bearer tokens (access token). It always
+runs with **one** provider (the callback's, or the one picked by bearer routing), and all
+settings below are that provider's:
 
-1. Look up `users.oidc_subject = <subject claim>`. Found → that user.
-2. Else look up `users.username = <username claim>` **with `oidc_subject IS NULL`**. Found →
-   bind it (set `oidc_subject`). This is how pre-provisioned users and users from before OIDC
-   was switched on get linked. If the username claim is `email`, require `email_verified = true`.
-3. Else if `jit = true` → create the user (`password_hash = NULL`, role from step 4, no
-   scopes). Else → `403 "not provisioned in ferroacs; ask an administrator"`.
+1. Look up `(users.oidc_issuer, users.oidc_subject) = (iss, <subject claim>)`. Found → that user.
+2. Else, **only if `link_by_username = true`**, look up `users.username = username_prefix + <username claim>`
+   with `oidc_subject IS NULL` and `username <> 'admin'` (the `FERROACS_ADMIN_PASSWORD`
+   bootstrap account is never linked implicitly). Found → bind it (set issuer + subject). If the
+   username claim is `email`, require `email_verified = true`. Usernames can be reassigned or
+   edited in the IdP (Entra UPNs get reused, and Keycloak can allow username edits), so this is
+   off by default. The default way to pre-provision someone is
+   `ferroacs-server user create --oidc-subject …` or setting the subject from the admin UI.
+3. Else if `jit = true` → create the user (`username_prefix + <username claim>`,
+   `password_hash = NULL`, role from step 4, no scopes unless `scope_map` gives some). If that
+   username is taken → `403 username_taken` (§2.1). Else → `403 "not provisioned in ferroacs; ask an administrator"`.
 4. Role: if `role_map` is set, take the **highest** role whose list intersects the role
    claim; no match → `403` (even for an existing user). Write the role to the DB only when it
-   changed. If `role_map` is absent, keep the stored role.
-5. Load scopes as today (`users::principal`).
+   changed. If `role_map` is absent, keep the stored role. A JIT-created user gets
+   `provisioning.default_role`.
+5. Scopes: if `scope_map` is absent, load them as today (`users::principal`). If it is present,
+   compute the set of `(unit_type, profile)` from every entry whose `groups` intersect the
+   scopes claim and **replace** the user's `permissions` rows when the set differs (one
+   comparison query; a write only on change). Entries that name an unknown unit type/profile are
+   skipped with a `warn!` (and reported at startup), so they never fail a login. Admins ignore scopes as today.
 
 Notes:
-- A JIT-created operator/read-only user has no scopes, so they see nothing until an admin
-  grants scopes. That is intended: scopes are a ferroacs concept the IdP cannot express.
+- Without `scope_map`, a JIT-created operator/read-only user has no scopes and sees nothing
+  until an admin grants some. That is intended.
+- With `scope_map`, the IdP is authoritative for scopes too: scope editing for OIDC-linked users
+  is read-only in the UI/CLI ("managed by IdP") and the API returns `409` for changes. Unit
+  types are matched by name, so renaming one breaks its mapping; the rename handler logs a
+  warning when a `scope_map` entry refers to the old name.
 - With `role_map` set, the IdP is authoritative: a `user set-role` from the CLI is overwritten
   at that user's next login. Recovery from a broken mapping means fixing the IdP group or
   removing `role_map`.
-- The username/full name are refreshed from claims on every login.
+- The full name is refreshed from claims on every login. The username is refreshed too, unless
+  the new value collides with another user. In that case the old one is kept and a warning is logged.
 
 ### Bootstrap and recovery (`ferroacs-server` subcommands)
 
 `ferroacs-server` gains subcommands (today it only has `--config`); the default remains `serve`:
 
 ```
-ferroacs-server user create --username alice --role admin [--full-name "…"] [--oidc-subject …]
+ferroacs-server user create --username alice --role admin [--full-name "…"] [--provider staff --oidc-subject …]
 ferroacs-server user set-role --username alice --role admin
+ferroacs-server user set-subject --username alice [--provider staff] --oidc-subject …   # link/relink
 ferroacs-server user list
+ferroacs-server user sessions --username alice [--revoke-all]
+ferroacs-server token create --username alice --name recovery --expires 1d
 ```
+
+`--oidc-subject` stores the issuer of `--provider`. `--provider` may be left out when exactly
+one provider is configured. `token create` requires `--expires`, which is
+capped by `api_token_max_days`.
 
 They connect with `FERROACS_DATABASE_URL`, run migrations if needed, and never start the
 listeners. In docker: `docker compose exec ferroacs ferroacs-server user create …`. This is
-the only way to log in when the IdP is down or misconfigured: create an API token for an existing
-user (`ferroacs-server token create --username alice`), then use the CLI/API with it.
+the only way to log in when the IdP is down or misconfigured: create a short-lived API token for an
+existing admin (`ferroacs-server token create --username alice --expires 1d`), then use the
+CLI/API with it. There is deliberately no password fallback while OIDC is on.
+
+Host access means access to the container or DB, which every supported deployment has:
+- docker compose: `docker compose exec ferroacs ferroacs-server …`
+- Kubernetes (including managed EKS/GKE/AKS): `kubectl exec deploy/ferroacs -- ferroacs-server …`,
+  or a one-off `Job` running the same image with the same `FERROACS_DATABASE_URL` secret when
+  exec is forbidden by policy. The k8s docs ship an example Job manifest.
+- Bare metal / systemd: run the binary with the service's environment file.
 
 ## 4. UI (Leptos)
 
@@ -150,42 +267,47 @@ full-page redirects):
 
 | Route | Behaviour |
 |---|---|
-| `GET /auth/oidc/login?return_to=/devices` | Create `state`, `nonce`, PKCE S256 verifier and a random browser binding; store hashes in `oidc_login_states` (10 min TTL); set short-lived `ferroacs_oidc` cookie (HttpOnly, SameSite=Lax, Path=/auth/oidc) with the binding; 302 to `authorization_endpoint`. |
-| `GET /auth/oidc/callback?code&state` | Require matching `state` **and** browser binding (prevents login CSRF), delete the row (single use), exchange the code (client secret + verifier), validate the ID token (sig, `iss`, `aud`=ui client, `exp`, `nonce`, `azp`), resolve the user (§3), create the `ui_sessions` row with `sid`/`sub`/`id_token`, set the `ferroacs` cookie as today, 302 to `return_to` (relative paths only — no open redirect). |
-| `POST /auth/oidc/backchannel-logout` | See §6. |
+| `GET /auth/oidc/{id}/login?return_to=/devices` | Unknown/unavailable provider → `/login?error=provider_unavailable`. Create `state`, `nonce`, PKCE S256 verifier and a random browser binding; store hashes and `provider_id` in `oidc_login_states` (10 min TTL); set short-lived `ferroacs_oidc` cookie (HttpOnly, SameSite=Lax, Path=/auth/oidc) with the binding; 302 to `authorization_endpoint`. |
+| `GET /auth/oidc/{id}/callback?code&state[&iss]` | Require matching `state` **and** browser binding (prevents login CSRF), `provider_id = {id}`, and `iss` per RFC 9207 (§2.1), delete the row (single use), exchange the code at **this provider's** token endpoint (client secret + verifier), validate the ID token (sig, `iss`, `aud`=ui client, `exp`, `nonce`, `azp`), resolve the user (§3), create the `ui_sessions` row with issuer/`sid`/`sub`/`id_token`, set the `ferroacs` cookie as today, 302 to `return_to` (relative paths only — no open redirect). |
+| `POST /auth/oidc/{id}/backchannel-logout` | See §6. |
 
 Leptos changes:
 - Login page: when OIDC is enabled (exposed through the existing UI context), the password
-  form is replaced by a **plain `<a href="/auth/oidc/login?return_to=…">`** "Sign in with
-  <display_name>" link. It must be a normal anchor, not a `leptos_router` `<A>`, so the
+  form is replaced by one **plain `<a href="/auth/oidc/{id}/login?return_to=…">`** "Sign in with
+  <display_name>" link per provider that has a `ui` table (unavailable providers are shown
+  disabled). There is no auto-redirect, even with a single provider, so logging out does not
+  bounce straight back into the IdP. It must be a normal anchor, not a `leptos_router` `<A>`, so the
   browser does a full navigation.
-- Callback errors (IdP `error=access_denied`, not provisioned, no role) redirect to
+- Callback errors (IdP `error=access_denied`, not provisioned, no role, `username_taken`, provider mismatch) redirect to
   `/login?error=<code>` and the page renders a human message.
 - `login(username, password)` server fn returns an error when OIDC is enabled.
-- `logout()` server fn deletes the session and returns the IdP logout URL
+- `logout()` server fn deletes the session and returns the logout URL of the session's provider
   (`end_session_endpoint?id_token_hint=…&post_logout_redirect_uri=<public_url>/login`) or
   `None`; the client then sets `window.location` to it.
+- The user list and detail pages show the linked provider (`display_name`) next to each user.
 
-Session lifetime is `session_hours`, independent of IdP token lifetimes. ferroacs does not
+Session lifetime is `oidc.session_hours`, independent of IdP token lifetimes. ferroacs does not
 store refresh tokens for the UI. Back-channel logout and role re-evaluation at the next login
 cover revocation.
 
 ## 5. CLI
 
 ```
-ferroacs login [--device] [--no-browser]   # stores credentials for --url
+ferroacs login [--provider <id>] [--device] [--no-browser]   # stores credentials for --url
 ferroacs logout                            # drops cached tokens, revokes refresh token if supported
 ferroacs whoami                            # GET /api/v1/me
 ```
 
-1. `GET /api/v1/auth/config` → issuer, client id, scopes, audience; then IdP discovery.
+1. `GET /api/v1/auth/config` → the providers with a `cli` table. Use `--provider` if given.
+   If there is exactly one provider, use it. Otherwise prompt for one on a TTY, or fail with the
+   list of ids. Then run IdP discovery for the chosen provider.
 2. Default: bind `127.0.0.1:0`, open the browser to the authorization URL with
    `redirect_uri=http://127.0.0.1:<port>/callback`, PKCE S256, `state`; wait for the code
    (5 min timeout), exchange it.
 3. `--device`, or no browser/`DISPLAY`, or the loopback bind fails → device authorization
    grant: print `verification_uri` + `user_code` (and `verification_uri_complete`), poll the
    token endpoint honouring `interval`/`slow_down`.
-4. Cache `{access_token, refresh_token, expires_at}` per server URL in
+4. Cache `{provider_id, access_token, refresh_token, expires_at}` per server URL in
    `$XDG_CONFIG_HOME/ferroacs/credentials.json` (mode 0600). Refresh when the access token is
    within 60 s of expiry; on refresh failure, ask the user to run `ferroacs login` again.
    OS keyring support is future work.
@@ -193,13 +315,26 @@ ferroacs whoami                            # GET /api/v1/me
 Credential precedence: `--token`/`FERROACS_TOKEN` (API token) > cached OIDC login.
 `--basic` returns a clear error when the server has OIDC enabled.
 
+### Personal API tokens while OIDC is on
+
+API-token requests never touch the IdP, so tokens would otherwise outlive the user's removal there.
+When `[oidc]` is configured:
+- Creating a token (UI, `POST /api/v1/tokens`, server CLI) requires `expires_at` no later than
+  `now + api_token_max_days`. A missing or later value gets `400`.
+- Tokens that existed before OIDC was switched on are left untouched. Startup logs how many
+  non-expiring tokens exist, and the upgrade docs tell operators to review them.
+- Offboarding is still: remove the user from the IdP (blocks login and refresh) and, for
+  immediate effect, delete or demote the user in ferroacs (cascades to tokens and sessions).
+
 ## 6. API bearer tokens
 
 `resolve()` in `crates/ferroacs-server/src/api/mod.rs` changes like this:
 
 - `Authorization: Bearer <x>`: if `x` has the shape of a JWT (three base64url segments) and
-  OIDC is enabled → validate as an access token: signature via JWKS, `alg` in the allowlist,
-  `iss`, `aud` contains `api.audience`, `exp`/`nbf` with 60 s leeway → resolve the user (§3).
+  OIDC is enabled → route by the unverified `iss` to exactly one provider with an `api` table
+  (§2.1; none → 401, unavailable → 503), then validate as an access token with that provider's
+  settings: signature via its JWKS, `alg` in its allowlist, `iss`, `aud` contains its
+  `api.audience`, `exp`/`nbf` with 60 s leeway → resolve the user (§3).
   Otherwise → existing API token lookup.
 - `Basic` → rejected (401) when OIDC is enabled.
 - Cookie → unchanged.
@@ -210,25 +345,40 @@ IdP access-token lifetimes short (5–15 min).
 
 ### Back-channel logout
 
-`POST /auth/oidc/backchannel-logout` (form field `logout_token`), per OpenID Connect
+`POST /auth/oidc/{id}/backchannel-logout` (form field `logout_token`), per OpenID Connect
 Back-Channel Logout 1.0:
-- Validate signature, `iss`, `aud` = UI client id, `iat` (≤ 5 min old), `events` contains
+- Validate with provider `{id}`'s keys: signature, `iss` = its issuer, `aud` = its UI client id, `iat` (≤ 5 min old), `events` contains
   `http://schemas.openid.net/event/backchannel-logout`, `nonce` absent, `sid` or `sub` present,
   `jti` not seen (insert into `oidc_seen_jti`).
-- Delete `ui_sessions` where `oidc_sid = sid` (or `oidc_subject = sub` when only `sub` is sent).
+- Delete `ui_sessions` where `oidc_issuer` = the provider's issuer and `oidc_sid = sid` (or
+  `oidc_subject = sub` when only `sub` is sent). Sessions from other providers are never touched.
 - Return `200` with `Cache-Control: no-store`; `400` for an invalid token.
 
 This only ends UI sessions. CLI access tokens stay valid until they expire, and refresh fails
 once the IdP session is gone.
 
+### Session management
+
+For IdPs without back-channel logout (Entra) and for incident response, admins can see and end
+UI sessions:
+- `GET /api/v1/users/{id}/sessions`: created, last seen, expires, OIDC `sid` (no secrets).
+- `DELETE /api/v1/users/{id}/sessions/{id_hash}` and `DELETE /api/v1/users/{id}/sessions`.
+  A user may also list and end their own sessions via `/api/v1/me/sessions`.
+- The UI user page gets a Sessions table with **Revoke** / **Revoke all**. The server CLI has
+  `user sessions --revoke-all` for when the UI itself is unreachable.
+- This works with or without OIDC (local-password sessions too).
+
 ## 7. Security checklist
 
 - PKCE S256 everywhere (the confidential UI client too); `state` + `nonce` single-use, hashed at rest.
 - Login CSRF: state bound to the browser via the `ferroacs_oidc` cookie.
+- IdP mix-up: per-provider redirect URIs, `provider_id` bound to the state, RFC 9207 `iss`
+  check, code exchanged only at the originating provider, bearer routed by exact `iss` match.
+- Duplicate issuers are rejected at startup, so routing by `iss` is never ambiguous.
 - `return_to` and `post_logout_redirect_uri` restricted to `public_url`.
 - `alg` allowlist; reject `none`, HS* and any token whose `kid` is not in the JWKS.
 - ID token `azp` checked when `aud` has several values.
-- UI client secret only via env (`FERROACS_OIDC_CLIENT_SECRET`), never logged.
+- UI client secrets only via env (`FERROACS_OIDC_<ID>_CLIENT_SECRET`), never logged.
 - `id_token` stored in `ui_sessions` is only used as `id_token_hint`. The table already only
   stores hashes of the session secret, so leaking it does not let anyone log in.
 - Discovery/JWKS fetched with timeouts and over HTTPS (HTTP allowed only for loopback and
@@ -242,8 +392,9 @@ provider-specific traps the design has to handle.
 
 ### Keycloak (reference IdP, used in compose and tests)
 - Realm `ferroacs`. Client `ferroacs-ui`: confidential, standard flow, redirect
-  `<public_url>/auth/oidc/callback`, post-logout redirect `<public_url>/login`, back-channel
-  logout URL `<public_url>/auth/oidc/backchannel-logout` with "session required" on.
+  `<public_url>/auth/oidc/<id>/callback`, post-logout redirect `<public_url>/login`, back-channel
+  logout URL `<public_url>/auth/oidc/<id>/backchannel-logout` with "session required" on.
+  (`<id>` is the provider id in ferroacs config; the same applies to every IdP below.)
 - Client `ferroacs-cli`: public, standard flow + **OAuth 2.0 Device Authorization Grant**
   enabled, redirect `http://127.0.0.1/*`.
 - Audience mapper on `ferroacs-cli` adding `ferroacs-api` to the access token `aud`.
@@ -313,7 +464,16 @@ groups `ferroacs-admins`/`ferroacs-operators`/`ferroacs-readers` and test users:
 | `rita` / `rita` | ferroacs-readers | read-only |
 | `nora` / `nora` | — | no role → must be rejected |
 
-`config/docker-oidc.toml` enables `[oidc]` with `issuer = http://localhost:8081/realms/ferroacs`
+A second realm, `docker/keycloak/partners-realm.json` (realm `partners`, same clients and
+groups), exercises multi-provider behaviour:
+
+| User / password | Group | Purpose |
+|---|---|---|
+| `paula` / `paula` | ferroacs-readers | read-only via the second provider |
+| `alice` / `alice2` | ferroacs-readers | username collision with `staff`'s `alice` |
+
+`config/docker-oidc.toml` configures two providers: `staff` (realm `ferroacs`) and `partners`
+(realm `partners`, `username_prefix = "partner-"`), each with `issuer = http://localhost:8081/realms/<realm>`
 and `discovery_url = http://keycloak:8080/…` (the issuer hostname problem from §2).
 `just oidc-up` starts the profile. `just run` outside docker talks to `localhost:8081` directly.
 
@@ -322,8 +482,13 @@ and `discovery_url = http://keycloak:8080/…` (the issuer hostname problem from
 **Unit tests (no IdP):** token validation against an in-test JWKS (keys generated in the test):
 wrong `iss`/`aud`, expired, `nbf` in the future, `alg=none`, HS256 with the public key as
 secret, unknown `kid` → refetch, back-channel `logout_token` with `nonce`/without `events`/
-replayed `jti`; role mapping (highest wins, no match → deny); subject/username binding rules;
-`return_to` validation.
+replayed `jti`; role mapping (highest wins, no match → deny, `default_role` for JIT); scope
+mapping (union of entries, unknown names skipped, replace-on-change); subject/username binding
+rules (opt-in, `admin` excluded, `email_verified`); config validation (`default_role` +
+`role_map` rejected, duplicate `id`/`issuer`, `link_by_username` on two providers, bad `id`);
+bearer routing (exact `iss` match, unknown `iss` → 401, provider without `api` → 401);
+RFC 9207 `iss` handling (mismatch rejected, required when advertised); `username_prefix` and
+`username_taken`; `return_to` validation.
 
 **e2e against Keycloak** (`crates/ferroacs-server/tests/e2e/oidc.rs`). The current e2e suite
 runs on nix-managed Postgres without docker, so these tests are gated on
@@ -333,18 +498,19 @@ from the Keycloak container for back-channel logout (`extra_hosts: host.docker.i
 `public_url` pointing there).
 
 Scenarios, all headless with `reqwest` (cookie store on, redirects followed manually):
-1. **UI login:** `GET /auth/oidc/login` → follow to Keycloak → parse `#kc-form-login` action →
-   POST `alice`/`alice` → follow to `/auth/oidc/callback` → `ferroacs` cookie set →
+1. **UI login:** `GET /auth/oidc/staff/login` → follow to Keycloak → parse `#kc-form-login` action →
+   POST `alice`/`alice` → follow to `/auth/oidc/staff/callback` → `ferroacs` cookie set →
    authenticated `/api/v1/me` returns `alice`, role `admin`.
 2. **Role mapping:** `oscar` → operator, `rita` → read-only (write call → 403), `nora` → login
    rejected with `error=no_role`.
 3. **Provisioning:** with `jit = false` an unknown user gets `not_provisioned`; with `jit = true`
-   the user is created and has no scopes; a pre-created `alice` (via `ferroacs-server user create`)
-   gets her `oidc_subject` bound on first login.
+   and no `role_map` the user is created with `default_role` and no scopes. A pre-created `alice`
+   without a subject is **not** linked when `link_by_username = false`, and is linked when it is
+   `true`. A pre-created `admin` is never linked by username. `user create --oidc-subject` links directly.
 4. **Login CSRF / replay:** callback with a valid `state` but another browser's cookie → rejected;
    replaying the same callback URL → rejected.
 5. **RP-initiated logout:** `logout()` → follow the returned URL → Keycloak SSO session gone
-   (a new `/auth/oidc/login` shows the login form again) and the old cookie gets 401.
+   (a new `/auth/oidc/staff/login` shows the login form again) and the old cookie gets 401.
 6. **Back-channel logout:** log in, then end the user's sessions through the Keycloak admin
    API → Keycloak POSTs `logout_token` → the ferroacs session cookie gets 401.
 7. **CLI device flow:** start the device grant through the CLI library with `--no-browser`;
@@ -354,27 +520,52 @@ Scenarios, all headless with `reqwest` (cookie store on, redirects followed manu
    and the CLI's loopback listener completes.
 9. **API bearer:** an access token without the `ferroacs-api` audience gets 401; Basic gets 401;
    an API token still works.
+10. **Scope map:** with a `scope_map` entry for `ferroacs-operators` → a test unit type, `oscar`
+    gets exactly that scope after login. Removing him from the group in Keycloak (admin API)
+    drops the scope at his next login/request, and editing his scopes through the API gets `409`.
+11. **Sessions:** admin lists `alice`'s sessions, revokes one → that cookie gets 401, the other
+    stays valid; `user sessions --revoke-all` ends the rest.
+12. **API token lifetime:** creating a token without `expires_at` or beyond
+    `api_token_max_days` gets 400.
+13. **Two providers:** the login page shows both buttons. `paula` logs in through `partners` and
+    gets read-only from `partners`' `role_map`. Bearer tokens from both realms resolve to the
+    right users, and a token from an unconfigured realm gets 401.
+14. **Mix-up:** start a login at `staff`, then deliver the code/state to
+    `/auth/oidc/partners/callback` → rejected; a callback whose `iss` parameter names the other
+    realm → rejected.
+15. **Username collision:** `partners`' `alice` is created as `partner-alice`. With the prefix
+    removed from config, the same login gets `username_taken` and `staff`'s `alice` is unchanged.
+16. **Back-channel isolation:** log out `paula` through the `partners` realm admin API → only
+    her session ends, and a `staff` session for the same browser test stays valid.
+17. **CLI provider choice:** `ferroacs login --no-browser` without `--provider` fails with the
+    list of ids when two providers have a `cli` table, and works with `--provider partners`.
 
 No real browser (Playwright) is needed: Keycloak's login is a plain HTML form. A single
 optional browser smoke test can come later.
 
 ## 11. Implementation phases
 
-1. Config, discovery/JWKS cache, token validation + unit tests; migration; server `user`
-   subcommands.
-2. UI login/callback/logout routes, Leptos login page; Keycloak compose profile + realm; e2e 1–5.
-3. API bearer JWTs; CLI `login`/`logout`/`whoami` with loopback + device flow; e2e 7–9.
-4. Back-channel logout; e2e 6.
-5. Provider docs (Keycloak, Entra, Auth0, Okta/Google) under `docs/`.
+1. Config (`[[oidc.providers]]` + validation), per-provider discovery/JWKS cache, token
+   validation and bearer routing by `iss` + unit tests; migration; server `user`/`token`
+   subcommands; API token max lifetime.
+2. UI login/callback/logout routes (per provider, with mix-up checks), Leptos login page with
+   provider buttons; Keycloak compose profile + both realms; e2e 1–5, 13–15.
+3. API bearer JWTs; CLI `login [--provider]`/`logout`/`whoami` with loopback + device flow; e2e 7–9, 17.
+4. Back-channel logout (per provider); e2e 6, 16.
+5. `scope_map`; e2e 10.
+6. Session list/revoke (API, UI user page, server CLI); e2e 11.
+7. Provider docs (Keycloak, Entra, Auth0, Okta/Google) and recovery docs (compose, k8s exec/Job) under `docs/`.
 
-## 12. Open questions
+## 12. Resolved questions
 
-- **Lockout risk.** Local login is off, and the server CLI is the only fallback. Is host access
-  an acceptable requirement for every deployment (e.g. managed Kubernetes)?
-- Should `role_map` also have a `default` role for JIT users who match no group, instead of
-  denying them?
-- Should more than one issuer be supported (e.g. staff IdP + contractor IdP)? Not planned now.
-  The config shape (`[oidc]` table) would need to become a list.
-- Should scopes ever be derivable from claims (e.g. group `ferroacs:unittype:<name>`)?
-  Deferred; scopes stay local.
-- Should an admin be able to see and revoke a user's active UI sessions in the UI?
+All resolved during review (2026-11-29). No open questions remain.
+
+| Question | Decision |
+|---|---|
+| Lockout: is host access an acceptable recovery requirement? | **Yes.** The server CLI (`ferroacs-server user …` / `token create --expires`) is the only break-glass path, and there is no password fallback. Managed Kubernetes is covered by `kubectl exec` or a one-off Job (§3). |
+| Username binding can be abused (reassigned/edited usernames) | **Opt-in** via `link_by_username` (off by default). It never applies to the bootstrap `admin`, and `email_verified` is required for email. Linking by subject is the default (§3). |
+| Personal API tokens outlive IdP removal | **Max lifetime** `api_token_max_days` (default 90) for tokens created while OIDC is on. Older tokens are left alone and reported at startup (§5). |
+| Default role for users matching no group | With `role_map`, no match means **deny**. Without `role_map`, JIT users get `provisioning.default_role` (default `read_only`). Setting both is a config error (§2, §3). |
+| More than one issuer | **Supported from the start** via `[[oidc.providers]]` (§2, §2.1). This was first decided as "single now, list-ready schema" and then revised in the same review, because changing the config shape later would be a breaking change. The extra work is mix-up protection, bearer routing by `iss`, username collisions (`username_prefix`, `username_taken`) and per-provider back-channel logout. |
+| Scopes from claims | **Optional `scope_map`** (group → unit type/profile). When set, the IdP is authoritative and local scope edits for OIDC users are blocked (§3). |
+| Admin view/revoke of UI sessions | **Yes, phase 6**: API, UI user page and `ferroacs-server user sessions --revoke-all` (§6). |
