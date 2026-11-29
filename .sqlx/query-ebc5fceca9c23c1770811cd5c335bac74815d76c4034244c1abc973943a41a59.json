@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET usp_reply_to = $2\n           WHERE device_id = $1\n             AND (($2::jsonb ->> 'connection')::bigint < (usp_reply_to ->> 'connection')::bigint)\n                 IS NOT TRUE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ebc5fceca9c23c1770811cd5c335bac74815d76c4034244c1abc973943a41a59"
+}

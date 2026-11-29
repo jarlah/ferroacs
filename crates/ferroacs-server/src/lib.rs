@@ -132,6 +132,7 @@ pub async fn serve_with_pool(
     let state = AppState::new(pool, config, node_id)?;
     api::bootstrap_admin(&state).await?;
     api::report_unexpiring_tokens(&state).await?;
+    api::report_unknown_scope_names(&state).await?;
     start_udp_services(&state).await?;
     // Node heartbeat for the cluster view.
     let hb = state.clone();

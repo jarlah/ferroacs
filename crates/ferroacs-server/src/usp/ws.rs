@@ -28,6 +28,14 @@ pub async fn handler(
 }
 
 async fn connection(state: AppState, socket: WebSocket) {
+    let number = match ferroacs_storage::usp::next_ws_connection(&state.pool).await {
+        Ok(n) => n,
+        Err(e) => {
+            // Closing the socket makes the agent try again.
+            tracing::warn!(error = %e, "USP WebSocket not accepted");
+            return;
+        }
+    };
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let writer = tokio::spawn(async move {
@@ -41,7 +49,11 @@ async fn connection(state: AppState, socket: WebSocket) {
     while let Some(Ok(msg)) = stream.next().await {
         match msg {
             Message::Binary(b) => {
-                match Box::pin(super::handle_record(&state, &b, super::Via::WebSocket(&tx))).await {
+                let via = super::Via::WebSocket {
+                    connection: number,
+                    tx: &tx,
+                };
+                match Box::pin(super::handle_record(&state, &b, via)).await {
                     Ok(Some(d)) => device = Some(d),
                     Ok(None) => {}
                     Err(e) => {
@@ -55,6 +67,9 @@ async fn connection(state: AppState, socket: WebSocket) {
     }
     if let Some(d) = device {
         state.usp.ws_unregister(&d, &tx);
+        if let Err(e) = ferroacs_storage::usp::release_ws_reply_to(&state.pool, &d, number).await {
+            tracing::warn!(device = %d, error = %e, "USP reply route not released");
+        }
         tracing::info!(device = %d, "USP WebSocket closed");
     }
     writer.abort();

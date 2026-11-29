@@ -226,6 +226,11 @@ audience = "ferroacs-api"                # the `aud` they must carry
 [oidc.providers.staff.role_map]          # omit to manage roles in ferroacs
 admin = ["ferroacs-admins"]
 operator = ["ferroacs-operators"]
+
+[[oidc.providers.staff.scope_map]]       # omit to grant unit types in ferroacs
+groups = ["acs-vendor-x"]                # values of claims.scopes (default: claims.roles)
+unit_type = "HGW-1000"                   # by name
+profile = "default"                      # optional: only this profile
 ```
 
 All settings are described in [`design/OIDC.md`](design/OIDC.md). `just oidc-up` starts the compose

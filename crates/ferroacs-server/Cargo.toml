@@ -76,3 +76,4 @@ serde_json.workspace = true
 ferroacs-sim.workspace = true
 ferroacs-cwmp.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tokio-tungstenite = "0.30"

@@ -236,22 +236,68 @@ pub async fn scopes(pool: &PgPool, user: UserId) -> StorageResult<Vec<(i64, Scop
     .collect())
 }
 
-pub async fn add_scope(pool: &PgPool, user: UserId, s: Scope) -> StorageResult<i64> {
-    sqlx::query_scalar!(
+/// Refuses to change by hand the scopes of a user linked to one of the `managed` issuers,
+/// whose IdP decides them. Locks the user until the transaction ends.
+async fn lock_local_scopes(
+    tx: &mut PgConnection,
+    user: UserId,
+    managed: &[String],
+) -> StorageResult<()> {
+    let issuer = sqlx::query_scalar!(
+        "SELECT oidc_issuer FROM users WHERE id = $1 FOR SHARE",
+        user as UserId
+    )
+    .fetch_optional(tx)
+    .await?
+    .ok_or(StorageError::NotFound("user"))?;
+    if issuer.is_some_and(|i| managed.contains(&i)) {
+        return Err(StorageError::Conflict(
+            "scopes of this user are managed by the identity provider".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Grants a scope, unless the user's scopes are managed by one of the `managed` issuers.
+pub async fn add_scope(
+    pool: &PgPool,
+    user: UserId,
+    s: Scope,
+    managed: &[String],
+) -> StorageResult<i64> {
+    let mut tx = pool.begin().await?;
+    lock_local_scopes(&mut tx, user, managed).await?;
+    let id = sqlx::query_scalar!(
         "INSERT INTO permissions (user_id, unit_type_id, profile_id) VALUES ($1, $2, $3) RETURNING id",
         user as UserId,
         s.unit_type_id as UnitTypeId,
         s.profile_id as Option<ProfileId>,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
-    .map_err(|e| StorageError::from_write(e, "permission"))
+    .map_err(|e| StorageError::from_write(e, "permission"))?;
+    tx.commit().await?;
+    Ok(id)
 }
 
-pub async fn delete_scope(pool: &PgPool, id: i64) -> StorageResult<()> {
-    sqlx::query!("DELETE FROM permissions WHERE id = $1", id)
-        .execute(pool)
-        .await?;
+/// Takes away the permission `id`, unless its user's scopes are managed by one of the
+/// `managed` issuers.
+pub async fn delete_scope(pool: &PgPool, id: i64, managed: &[String]) -> StorageResult<()> {
+    let mut tx = pool.begin().await?;
+    // The owner is looked up here: what a caller says about it does not count.
+    let owner = sqlx::query_scalar!(
+        r#"SELECT user_id AS "u: UserId" FROM permissions WHERE id = $1"#,
+        id
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(owner) = owner {
+        lock_local_scopes(&mut tx, owner, managed).await?;
+        sqlx::query!("DELETE FROM permissions WHERE id = $1", id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
     Ok(())
 }
 

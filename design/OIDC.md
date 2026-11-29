@@ -110,7 +110,8 @@ happen: TOML itself rejects a second `[oidc.providers.<id>]` table.
 
 **Config validation (startup fails):** no providers; duplicate `issuer`; an id that doesn't
 match `[a-z0-9-]{1,32}`; a provider with none of `ui`/`cli`/`api`; a missing UI client secret; an
-empty or unsupported `algorithms` list; `ui.scopes` without `openid`;
+empty or unsupported `algorithms` list; `ui.scopes` without `openid`; an empty `scope_map`
+(it would take every scope away) or an entry without groups;
 `default_role` set together with `role_map`; `link_by_username = true` on more than one
 provider; a `username_prefix` that is not a valid username fragment (§3); an `api.audience`
 equal to any provider's `ui.client_id` (§6).
@@ -255,7 +256,10 @@ the one picked by bearer routing), and all settings below are that provider's:
    compute the set of `(unit_type, profile)` from every entry whose `groups` intersect the
    scopes claim and **replace** the user's `permissions` rows when the set differs (one
    comparison query; a write only on change). Entries that name an unknown unit type/profile are
-   skipped with a `warn!` (and reported at startup), so they never fail a login. Admins ignore scopes as today.
+   skipped with a `warn!` (and reported at startup), so they never fail a login; on bearer
+   requests, which arrive constantly, that line is `debug`. Admins ignore scopes as today. A UI
+   login whose ID token lacks the claim therefore leaves no scopes. A bearer request is allowed
+   exactly what its own token maps to.
 
 **Bearer access tokens differ from the UI callback.** Access tokens often lack profile claims
 (Auth0 puts none in them) and arrive on every request, so for bearer tokens:
@@ -272,8 +276,9 @@ Notes:
   until an admin grants some. That is intended.
 - With `scope_map`, the IdP is authoritative for scopes too: scope editing for OIDC-linked users
   is read-only in the UI/CLI ("managed by IdP") and the API returns `409` for changes. Unit
-  types are matched by name, so renaming one breaks its mapping; the rename handler logs a
-  warning when a `scope_map` entry refers to the old name.
+  types and profiles are matched by name, so renaming one breaks its mapping; the rename
+  handlers log a warning when a `scope_map` entry refers to the old name. Unlinking a user
+  leaves their scopes as they were, to be managed in ferroacs again.
 - With `role_map` set, the IdP is authoritative: a role change made in ferroacs (UI, API,
   `user set-role`) is overwritten at that user's next login or bearer request. Recovery from a
   broken mapping means fixing the IdP group or removing `role_map`.
@@ -863,8 +868,8 @@ where access control depends on it.
 
 ### Phase 5: Scope map
 - `scope_map` is accepted and applied at UI login and on bearer requests (§3).
-- `409` on local scope edits for affected users; warnings for unknown names and unit type renames
-  (§3, §4).
+- `409` on local scope edits for affected users; warnings for unknown names and for unit type
+  and profile renames (§3, §4).
 - Unit tests: scope mapping.
 
 ### Phase 6: Session management

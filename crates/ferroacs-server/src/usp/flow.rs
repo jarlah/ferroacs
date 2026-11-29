@@ -10,7 +10,7 @@ use ferroacs_model::device::{FileKind, Protocol};
 use ferroacs_model::ids::{
     DeviceId, JobId, Oui, ParameterKey, ProductClass, SerialNumber, SoftwareVersion,
 };
-use ferroacs_model::job::{DeviceJobStatus, Expectation, JobKind};
+use ferroacs_model::job::{DeviceEvent, DeviceJobStatus, Expectation, JobKind};
 use ferroacs_model::param::{DataModelRoot, ParamType, ParameterPath, ParameterTree, TypedValue};
 use ferroacs_model::provision::{Action, ReadPlan};
 use ferroacs_storage::commands;
@@ -209,6 +209,13 @@ pub async fn start(
         }
         _ => {}
     }
+    // A request sent before the agent connected again may never be answered, so it must not
+    // hold back a new round.
+    let unanswered = if matches!(trigger, Trigger::Connect) {
+        store::supersede_rounds::<Stored<Data>>(&state.pool, device).await?
+    } else {
+        Vec::new()
+    };
     if store::round_in_progress(&state.pool, device).await? {
         if let Some(n) = notification {
             let f = facts(Some(n));
@@ -241,10 +248,12 @@ pub async fn start(
         trigger,
         Trigger::Connect | Trigger::Notify(Notification::OnBoard { .. })
     );
+    let mut facts = facts(notification);
+    carry_transfers(&mut facts, unanswered.into_iter().map(|r| r.data.facts));
     let data = Data {
         device_id: device.clone(),
         version: version.to_owned(),
-        facts: facts(notification),
+        facts,
         phase: if check_subs {
             Phase::CheckSubs
         } else {
@@ -262,6 +271,18 @@ pub async fn start(
     let prefix = format!("fa{:08x}", rand::random::<u32>());
     Box::pin(advance(state, round::begin(prefix, data), p, None)).await?;
     Ok(true)
+}
+
+/// Copies the transfer results of unanswered rounds into a new one. An agent reports a result
+/// once, whereas it says again after connecting that it has booted and what it runs.
+fn carry_transfers(into: &mut SessionFacts, from: impl Iterator<Item = SessionFacts>) {
+    for event in from.flat_map(|f| f.events) {
+        if matches!(event, DeviceEvent::TransferComplete { .. }) {
+            into.event_codes
+                .push(format!("{event:?}").chars().take(40).collect());
+            into.events.push(event);
+        }
+    }
 }
 
 /// Continues the round a response belongs to.
@@ -576,10 +597,7 @@ async fn advance(
                 let had = our_sub_ids(before.iter().map(|(p, e)| (p.as_str(), e.v.as_str())));
                 let now = our_sub_ids(values.iter().map(|(p, v)| (p.as_str(), v.as_str())));
                 if had.iter().any(|h| h == SUB_BOOT) && !now.iter().any(|h| h == SUB_BOOT) {
-                    r.data
-                        .facts
-                        .events
-                        .push(ferroacs_model::job::DeviceEvent::Bootstrap);
+                    r.data.facts.events.push(DeviceEvent::Bootstrap);
                     r.data
                         .facts
                         .event_codes
@@ -620,17 +638,16 @@ async fn advance(
                 // Agents whose Boot! ParameterMap is empty (OB-USP-Agent default) do not push
                 // SoftwareVersion in Boot!, so read it live before verifying a firmware upgrade.
                 let need_sw = r.data.facts.reported.software_version.is_none()
-                    && (r.data.facts.events.iter().any(|e| {
-                        matches!(
-                            e,
-                            ferroacs_model::job::DeviceEvent::Boot
-                                | ferroacs_model::job::DeviceEvent::Bootstrap
-                        )
-                    }) || p
-                        .bundle
-                        .current_job
-                        .as_ref()
-                        .is_some_and(|j| j.kind == JobKind::Software));
+                    && (r
+                        .data
+                        .facts
+                        .events
+                        .iter()
+                        .any(|e| matches!(e, DeviceEvent::Boot | DeviceEvent::Bootstrap))
+                        || p.bundle
+                            .current_job
+                            .as_ref()
+                            .is_some_and(|j| j.kind == JobKind::Software));
                 match provisioning::read_plan(state, &p, &r.data.facts).await? {
                     ReadPlan::Nothing if need_sw => {
                         r.data.phase = Phase::Reading { read_all: false };

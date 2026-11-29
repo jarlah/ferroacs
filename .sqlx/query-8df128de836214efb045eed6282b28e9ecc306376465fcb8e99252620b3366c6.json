@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id AS \"u: UserId\" FROM permissions WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "u: UserId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "permissions",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8df128de836214efb045eed6282b28e9ecc306376465fcb8e99252620b3366c6"
+}

@@ -878,6 +878,8 @@ pub struct UserRow {
     pub user: User,
     pub identity: Option<LinkedIdentity>,
     pub scopes: Vec<(i64, i64, Option<i64>)>,
+    /// The identity provider decides the scopes, so they cannot be changed here.
+    pub scopes_managed: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -915,6 +917,11 @@ async fn user_row(
             )
         })
         .collect();
+    let scopes_managed = identity.as_ref().is_some_and(|i| {
+        providers
+            .iter()
+            .any(|p| p.manages_scopes && p.issuer == i.issuer)
+    });
     let identity = identity.map(|i| {
         let configured = providers.iter().find(|p| p.issuer == i.issuer);
         LinkedIdentity {
@@ -927,6 +934,7 @@ async fn user_row(
         user,
         identity,
         scopes,
+        scopes_managed,
     })
 }
 
@@ -978,6 +986,16 @@ pub async fn user_detail(id: i64) -> Result<UserView, ServerFnError> {
         providers: provider_choices(&providers),
         row: user_row(&pool, &providers, user, identity).await?,
     })
+}
+
+/// The issuers whose `scope_map` decides the scopes of their users.
+#[cfg(feature = "ssr")]
+fn scope_managing_issuers(providers: &[ferroacs_model::api::ProviderInfo]) -> Vec<String> {
+    providers
+        .iter()
+        .filter(|p| p.manages_scopes)
+        .map(|p| p.issuer.clone())
+        .collect()
 }
 
 /// The identity for a subject at the provider with id `provider`.
@@ -1103,6 +1121,8 @@ pub async fn delete_user(id: i64) -> Result<(), ServerFnError> {
 
 #[server(prefix = "/ui-fn")]
 pub async fn grant(user: i64, unit_type: i64, profile: Option<i64>) -> Result<(), ServerFnError> {
+    // Context is read before the first await.
+    let managed = scope_managing_issuers(&expect_context::<Ctx>().providers);
     let (pool, p) = auth().await?;
     if !p.is_admin() {
         return Err(deny());
@@ -1114,6 +1134,7 @@ pub async fn grant(user: i64, unit_type: i64, profile: Option<i64>) -> Result<()
             unit_type_id: ferroacs_model::ids::UnitTypeId(unit_type),
             profile_id: profile.map(ferroacs_model::ids::ProfileId),
         },
+        &managed,
     )
     .await
     .map_err(err)?;
@@ -1122,11 +1143,12 @@ pub async fn grant(user: i64, unit_type: i64, profile: Option<i64>) -> Result<()
 
 #[server(prefix = "/ui-fn")]
 pub async fn revoke(permission: i64) -> Result<(), ServerFnError> {
+    let managed = scope_managing_issuers(&expect_context::<Ctx>().providers);
     let (pool, p) = auth().await?;
     if !p.is_admin() {
         return Err(deny());
     }
-    ferroacs_storage::users::delete_scope(&pool, permission)
+    ferroacs_storage::users::delete_scope(&pool, permission, &managed)
         .await
         .map_err(err)
 }

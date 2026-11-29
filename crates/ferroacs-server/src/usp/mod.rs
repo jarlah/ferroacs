@@ -17,11 +17,18 @@ use tokio::sync::mpsc;
 use crate::app::AppState;
 use crate::cr::KickResult;
 
+/// A WebSocket held by this node.
+struct WsConnection {
+    /// Order in which the connections opened: a higher number is a newer one.
+    number: i64,
+    tx: mpsc::UnboundedSender<Vec<u8>>,
+}
+
 /// Node-local MTP state.
 pub struct Hub {
     pub endpoint: EndpointId,
     /// WebSockets held by this node.
-    ws: Mutex<HashMap<DeviceId, mpsc::UnboundedSender<Vec<u8>>>>,
+    ws: Mutex<HashMap<DeviceId, WsConnection>>,
     pub mqtt: OnceLock<mqtt::MqttMtp>,
 }
 
@@ -36,16 +43,21 @@ impl Hub {
         }
     }
 
-    fn ws_register(&self, device: &DeviceId, tx: &mpsc::UnboundedSender<Vec<u8>>) {
-        self.ws
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(device.clone(), tx.clone());
+    /// Makes a connection the device's, unless a newer one is open.
+    fn ws_register(&self, device: &DeviceId, number: i64, tx: &mpsc::UnboundedSender<Vec<u8>>) {
+        let mut m = self.ws.lock().unwrap_or_else(PoisonError::into_inner);
+        if !m
+            .get(device)
+            .is_some_and(|c| c.number > number && !c.tx.is_closed())
+        {
+            let tx = tx.clone();
+            m.insert(device.clone(), WsConnection { number, tx });
+        }
     }
 
     pub fn ws_unregister(&self, device: &DeviceId, tx: &mpsc::UnboundedSender<Vec<u8>>) {
         let mut m = self.ws.lock().unwrap_or_else(PoisonError::into_inner);
-        if m.get(device).is_some_and(|t| t.same_channel(tx)) {
+        if m.get(device).is_some_and(|c| c.tx.same_channel(tx)) {
             m.remove(device);
         }
     }
@@ -55,7 +67,7 @@ impl Hub {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(device)
-            .cloned()
+            .map(|c| c.tx.clone())
     }
 }
 
@@ -96,7 +108,7 @@ async fn send_record(state: &AppState, device: &DeviceId, rec: Vec<u8>) -> Resul
         .await
         .map_err(|e| MtpError::Transport(e.to_string()))?;
     match reply {
-        Some(ReplyTo::WebSocket { node_id }) => {
+        Some(ReplyTo::WebSocket { node_id, .. }) => {
             WsMtp(state).send(&(node_id, device.clone()), rec).await
         }
         Some(ReplyTo::Mqtt { topic }) => match state.usp.mqtt.get() {
@@ -158,8 +170,13 @@ pub async fn send_msg(
 
 /// How a record arrived.
 pub enum Via<'a> {
-    WebSocket(&'a mpsc::UnboundedSender<Vec<u8>>),
-    Mqtt { response_topic: Option<String> },
+    WebSocket {
+        connection: i64,
+        tx: &'a mpsc::UnboundedSender<Vec<u8>>,
+    },
+    Mqtt {
+        response_topic: Option<String>,
+    },
 }
 
 async fn handle_payload(
@@ -235,10 +252,11 @@ pub async fn handle_record(
     let device = DeviceId::try_from(from.as_str())?;
     // Remember the reply path.
     let reply = match (&via, &inbound) {
-        (Via::WebSocket(tx), _) => {
-            state.usp.ws_register(&device, tx);
+        (Via::WebSocket { connection, tx }, _) => {
+            state.usp.ws_register(&device, *connection, tx);
             Some(ReplyTo::WebSocket {
                 node_id: state.node_id.clone(),
+                connection: *connection,
             })
         }
         (

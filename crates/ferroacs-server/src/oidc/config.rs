@@ -4,11 +4,10 @@ use std::collections::HashSet;
 use std::fmt;
 
 use ferroacs_model::api::{CliProvider, OidcIdentity, ProviderInfo, PublicClient, Role};
-use ferroacs_model::ids::{OidcSubject, ProviderId, Username};
+use ferroacs_model::ids::{OidcSubject, ProfileName, ProviderId, UnitTypeName, Username};
 use indexmap::IndexMap;
 use reqwest::Url;
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use super::jws::Alg;
 
@@ -57,8 +56,19 @@ pub struct ProviderConfig {
     pub provisioning: Provisioning,
     /// Absent: roles are managed locally.
     pub role_map: Option<RoleMap>,
-    /// Not implemented yet. Present at all, startup fails: it would silently grant nothing.
-    pub scope_map: Option<IgnoredAny>,
+    /// Absent: unit type and profile scopes are managed locally. Present: the IdP decides them.
+    pub scope_map: Option<Vec<ScopeMapping>>,
+}
+
+/// One entry of a `scope_map`: whoever holds one of `groups` gets this scope.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopeMapping {
+    /// Values of the scopes claim.
+    pub groups: Vec<String>,
+    pub unit_type: UnitTypeName,
+    /// Absent: the whole unit type.
+    pub profile: Option<ProfileName>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -216,6 +226,11 @@ fn http_url(what: &str, value: &str) -> anyhow::Result<Url> {
 }
 
 impl ProviderConfig {
+    /// The claim the `scope_map` reads.
+    pub fn scopes_claim(&self) -> &str {
+        self.claims.scopes.as_deref().unwrap_or(&self.claims.roles)
+    }
+
     /// Where the discovery document is fetched from.
     pub fn discovery_endpoint(&self) -> String {
         self.discovery_url.clone().unwrap_or_else(|| {
@@ -286,9 +301,21 @@ impl ProviderConfig {
             "provisioning.default_role cannot be combined with role_map (no match means deny)"
         );
         anyhow::ensure!(
-            self.scope_map.is_none(),
-            "scope_map is not supported yet; remove it and manage scopes in ferroacs"
+            self.claims.scopes.as_deref() != Some(""),
+            "claims.scopes must not be empty"
         );
+        if let Some(map) = &self.scope_map {
+            // An empty list would quietly take every scope from everyone.
+            anyhow::ensure!(
+                !map.is_empty(),
+                "scope_map must not be empty; omit it to manage scopes in ferroacs"
+            );
+            anyhow::ensure!(
+                map.iter()
+                    .all(|m| !m.groups.is_empty() && m.groups.iter().all(|g| !g.is_empty())),
+                "every scope_map entry needs groups, none of them empty"
+            );
+        }
         Ok(())
     }
 }
@@ -378,8 +405,25 @@ impl OidcConfig {
                 id: id.clone(),
                 display_name: p.display_name.clone(),
                 issuer: p.issuer.clone(),
+                manages_scopes: p.scope_map.is_some(),
             })
             .collect()
+    }
+
+    /// The issuers whose `scope_map` decides the scopes of their users.
+    pub fn scope_managing_issuers(&self) -> Vec<String> {
+        self.providers
+            .values()
+            .filter(|p| p.scope_map.is_some())
+            .map(|p| p.issuer.clone())
+            .collect()
+    }
+
+    /// Every `scope_map` entry, with its provider.
+    pub fn scope_mappings(&self) -> impl Iterator<Item = (&ProviderId, &ScopeMapping)> {
+        self.providers
+            .iter()
+            .flat_map(|(id, p)| p.scope_map.iter().flatten().map(move |m| (id, m)))
     }
 
     /// The providers `ferroacs login` can use, in file order.
@@ -688,14 +732,57 @@ mod tests {
     }
 
     #[test]
-    fn scope_map_fails_startup() {
-        let extra = "[[providers.staff.scope_map]]\ngroups = [\"g\"]\nunit_type = \"HGW\"\n";
-        assert!(error(&format!("{STAFF}{extra}")).contains("scope_map is not supported yet"));
+    fn a_scope_map_names_groups_and_unit_types() {
+        let entry = "[[providers.staff.scope_map]]\ngroups = [\"g\"]\nunit_type = \"HGW-1000\"\n";
+        let narrowed = "[[providers.staff.scope_map]]\ngroups = [\"a\", \"b\"]\n\
+                        unit_type = \"HGW-1000\"\nprofile = \"default\"\n";
+        let c = parse(&format!("{STAFF}{entry}{narrowed}{PARTNERS}")).unwrap();
+        let mappings: Vec<_> = c
+            .scope_mappings()
+            .map(|(id, m)| (id.as_str(), m.profile.as_ref().map(ProfileName::as_str)))
+            .collect();
+        assert_eq!(mappings, [("staff", None), ("staff", Some("default"))]);
+        let managed = c.scope_managing_issuers();
+        assert_eq!(managed, [c.providers[0].issuer.clone()]);
+        let infos = c.provider_infos();
+        assert_eq!(
+            (infos[0].manages_scopes, infos[1].manages_scopes),
+            (true, false)
+        );
+        // The scopes claim is the roles claim unless it is named.
+        assert_eq!(c.providers[0].scopes_claim(), "groups");
+        let claim = "[providers.staff.claims]\nroles = \"r\"\nscopes = \"s\"\n";
+        let c = parse(&format!("{STAFF}{claim}")).unwrap();
+        assert_eq!(c.providers[0].scopes_claim(), "s");
+        let claim = "[providers.staff.claims]\nroles = \"r\"\n";
+        let c = parse(&format!("{STAFF}{claim}")).unwrap();
+        assert_eq!(c.providers[0].scopes_claim(), "r");
+    }
+
+    #[test]
+    fn a_scope_map_that_would_grant_nothing_is_refused() {
         let empty = staff_with(
             "display_name = \"Contoso\"",
             "display_name = \"Contoso\"\nscope_map = []",
         );
-        assert!(error(&empty).contains("scope_map"));
+        assert!(error(&empty).contains("scope_map must not be empty"));
+        for (entry, expected) in [
+            ("groups = []\nunit_type = \"HGW\"", "needs groups"),
+            ("groups = [\"\"]\nunit_type = \"HGW\"", "none of them empty"),
+            ("groups = [\"g\"]", "unit_type"),
+            ("unit_type = \"HGW\"", "groups"),
+            ("groups = [\"g\"]\nunit_type = \"\"", "unit_type"),
+            (
+                "groups = [\"g\"]\nunit_type = \"HGW\"\nprofiles = \"x\"",
+                "profiles",
+            ),
+        ] {
+            let toml = format!("{STAFF}[[providers.staff.scope_map]]\n{entry}\n");
+            let error = error(&toml);
+            assert!(error.contains(expected), "{entry}: {error}");
+        }
+        let claim = "[providers.staff.claims]\nscopes = \"\"\n";
+        assert!(error(&format!("{STAFF}{claim}")).contains("claims.scopes"));
     }
 
     #[test]

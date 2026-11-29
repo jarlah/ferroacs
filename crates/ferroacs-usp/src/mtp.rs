@@ -18,7 +18,12 @@ pub enum MtpError {
 #[serde(tag = "mtp", rename_all = "snake_case")]
 pub enum ReplyTo {
     /// The agent holds a WebSocket to `node_id`.
-    WebSocket { node_id: String },
+    WebSocket {
+        node_id: String,
+        /// Order in which the connections opened: a higher number is a newer connection.
+        #[serde(default)]
+        connection: i64,
+    },
     /// Publish to the agent's MQTT topic.
     Mqtt { topic: String },
 }
