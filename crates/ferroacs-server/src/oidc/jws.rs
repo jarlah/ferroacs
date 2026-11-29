@@ -1,16 +1,22 @@
-//! Compact JWS parsing and signature verification (RFC 7515, 7517, 7518) on top of `ring`.
+//! JWT parsing and signature verification (RFC 7515, 7517) on `jsonwebtoken`.
 //!
-//! Only asymmetric signatures exist here: there is no code path for `none` or HMAC, so
-//! algorithm confusion has nothing to confuse.
+//! Only asymmetric algorithms and keys get through: [`Alg`] cannot express `none` or HMAC,
+//! and symmetric or undersized keys in a JWKS are ignored. Claims are not checked here; that
+//! is up to the caller, so nothing is left to the library's defaults.
+
+use std::collections::HashMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
+use jsonwebtoken::jwk::{AlgorithmParameters, EllipticCurve, Jwk, PublicKeyUse};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 /// Longest token that is parsed at all.
 const MAX_TOKEN_BYTES: usize = 64 * 1024;
+/// Smallest RSA modulus accepted (the library alone would take 1024 bits).
+const MIN_RSA_BYTES: usize = 2048 / 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
@@ -41,6 +47,36 @@ impl Alg {
             _ => return None,
         })
     }
+
+    fn from_library(alg: Algorithm) -> Option<Self> {
+        Some(match alg {
+            Algorithm::RS256 => Self::Rs256,
+            Algorithm::RS384 => Self::Rs384,
+            Algorithm::RS512 => Self::Rs512,
+            Algorithm::PS256 => Self::Ps256,
+            Algorithm::PS384 => Self::Ps384,
+            Algorithm::PS512 => Self::Ps512,
+            Algorithm::ES256 => Self::Es256,
+            Algorithm::ES384 => Self::Es384,
+            Algorithm::EdDSA => Self::EdDsa,
+            // HMAC, and whatever the library adds later.
+            _ => return None,
+        })
+    }
+
+    fn to_library(self) -> Algorithm {
+        match self {
+            Self::Rs256 => Algorithm::RS256,
+            Self::Rs384 => Algorithm::RS384,
+            Self::Rs512 => Algorithm::RS512,
+            Self::Ps256 => Algorithm::PS256,
+            Self::Ps384 => Algorithm::PS384,
+            Self::Ps512 => Algorithm::PS512,
+            Self::Es256 => Algorithm::ES256,
+            Self::Es384 => Algorithm::ES384,
+            Self::EdDsa => Algorithm::EdDSA,
+        }
+    }
 }
 
 impl TryFrom<String> for Alg {
@@ -56,7 +92,7 @@ impl TryFrom<String> for Alg {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum JwsError {
-    #[error("not a compact JWS")]
+    #[error("not a compact JWS with a known algorithm")]
     Malformed,
     #[error("unsupported or disallowed algorithm")]
     Algorithm,
@@ -66,158 +102,113 @@ pub enum JwsError {
     Signature,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct Header {
-    pub alg: String,
-    pub kid: Option<String>,
-    pub typ: Option<String>,
-    crit: Option<Value>,
-}
-
 /// A parsed token whose signature has not been checked. Its contents are only good for
 /// picking the key to check it with.
 #[derive(Debug)]
 pub struct Unverified<'a> {
-    pub header: Header,
+    token: &'a str,
+    /// `None` for HMAC.
+    pub alg: Option<Alg>,
+    pub kid: Option<String>,
+    pub typ: Option<String>,
     pub claims: Map<String, Value>,
-    signed: &'a str,
-    signature: Vec<u8>,
-}
-
-fn decode(part: &str) -> Result<Vec<u8>, JwsError> {
-    URL_SAFE_NO_PAD
-        .decode(part)
-        .map_err(|_| JwsError::Malformed)
 }
 
 pub fn parse(token: &str) -> Result<Unverified<'_>, JwsError> {
-    if token.len() > MAX_TOKEN_BYTES {
+    if token.len() > MAX_TOKEN_BYTES || token.split('.').count() != 3 {
         return Err(JwsError::Malformed);
     }
-    let (signed, sig) = token.rsplit_once('.').ok_or(JwsError::Malformed)?;
-    let (header, claims) = signed.split_once('.').ok_or(JwsError::Malformed)?;
-    let header: Header =
-        serde_json::from_slice(&decode(header)?).map_err(|_| JwsError::Malformed)?;
+    let data = jsonwebtoken::dangerous::insecure_decode::<Map<String, Value>>(token)
+        .map_err(|_| JwsError::Malformed)?;
     // No extensions are understood, so any critical one fails (RFC 7515 §4.1.11).
-    if header.crit.is_some() {
+    if data.header.crit.is_some() {
         return Err(JwsError::Critical);
     }
     Ok(Unverified {
-        header,
-        claims: serde_json::from_slice(&decode(claims)?).map_err(|_| JwsError::Malformed)?,
-        signed,
-        signature: decode(sig)?,
+        token,
+        alg: Alg::from_library(data.header.alg),
+        kid: data.header.kid,
+        typ: data.header.typ,
+        claims: data.claims,
     })
 }
 
 impl Unverified<'_> {
-    /// Checks the signature with `key`. `alg` must already be allowed by the caller.
-    pub fn verify(&self, alg: Alg, key: &Key) -> Result<(), JwsError> {
-        if key.alg.is_some_and(|a| a != alg) {
+    /// Checks the signature with `key` and returns the claims it covers. `alg` must be the
+    /// token's algorithm, already allowed by the caller.
+    pub fn verify(&self, alg: Alg, key: &Key) -> Result<Map<String, Value>, JwsError> {
+        if !key.algorithms.contains(&alg) {
             return Err(JwsError::Algorithm);
         }
-        let msg = self.signed.as_bytes();
-        let sig = self.signature.as_slice();
-        let ok = match (&key.material, alg) {
-            (Material::Rsa { n, e }, _) => {
-                let params = match alg {
-                    Alg::Rs256 => &signature::RSA_PKCS1_2048_8192_SHA256,
-                    Alg::Rs384 => &signature::RSA_PKCS1_2048_8192_SHA384,
-                    Alg::Rs512 => &signature::RSA_PKCS1_2048_8192_SHA512,
-                    Alg::Ps256 => &signature::RSA_PSS_2048_8192_SHA256,
-                    Alg::Ps384 => &signature::RSA_PSS_2048_8192_SHA384,
-                    Alg::Ps512 => &signature::RSA_PSS_2048_8192_SHA512,
-                    Alg::Es256 | Alg::Es384 | Alg::EdDsa => return Err(JwsError::Algorithm),
-                };
-                RsaPublicKeyComponents { n, e }.verify(params, msg, sig)
-            }
-            (Material::P256(point), Alg::Es256) => {
-                UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, point).verify(msg, sig)
-            }
-            (Material::P384(point), Alg::Es384) => {
-                UnparsedPublicKey::new(&signature::ECDSA_P384_SHA384_FIXED, point).verify(msg, sig)
-            }
-            (Material::Ed25519(x), Alg::EdDsa) => {
-                UnparsedPublicKey::new(&signature::ED25519, x).verify(msg, sig)
-            }
-            _ => return Err(JwsError::Algorithm),
-        };
-        ok.map_err(|_| JwsError::Signature)
+        let mut signature_only = Validation::new(alg.to_library());
+        signature_only.required_spec_claims.clear();
+        signature_only.validate_exp = false;
+        signature_only.validate_nbf = false;
+        signature_only.validate_aud = false;
+        jsonwebtoken::decode::<Map<String, Value>>(self.token, &key.decoding, &signature_only)
+            .map(|data| data.claims)
+            .map_err(|_| JwsError::Signature)
     }
-}
-
-#[derive(Debug, Clone)]
-enum Material {
-    Rsa {
-        n: Vec<u8>,
-        e: Vec<u8>,
-    },
-    /// Uncompressed point `04 || x || y`.
-    P256(Vec<u8>),
-    P384(Vec<u8>),
-    Ed25519(Vec<u8>),
 }
 
 /// A public signing key from a JWKS.
 #[derive(Debug, Clone)]
 pub struct Key {
-    /// Set when the JWK restricts itself to one algorithm.
-    alg: Option<Alg>,
-    material: Material,
+    /// What the key type allows, narrowed by the JWK's own `alg`.
+    algorithms: Vec<Alg>,
+    decoding: DecodingKey,
 }
 
-#[derive(Debug, Deserialize)]
-struct Jwk {
-    kty: String,
-    kid: Option<String>,
-    #[serde(rename = "use")]
-    usage: Option<String>,
-    alg: Option<String>,
-    crv: Option<String>,
-    n: Option<String>,
-    e: Option<String>,
-    x: Option<String>,
-    y: Option<String>,
-}
-
-impl Jwk {
-    fn key(&self) -> Option<Key> {
-        if self.usage.as_deref().is_some_and(|u| u != "sig") {
-            return None;
-        }
-        // A key meant for an algorithm that is not supported is unusable.
-        let alg = match &self.alg {
-            Some(a) => Some(Alg::parse(a)?),
-            None => None,
-        };
-        let part = |v: &Option<String>| decode(v.as_deref()?).ok();
-        let point = |len: usize| {
-            let (x, y) = (part(&self.x)?, part(&self.y)?);
-            (x.len() == len && y.len() == len).then(|| [vec![4], x, y].concat())
-        };
-        // ring wants big-endian integers without leading zeros.
-        let integer = |v: &Option<String>| {
-            let bytes = part(v)?;
-            let start = bytes.iter().position(|b| *b != 0)?;
-            Some(bytes[start..].to_vec())
-        };
-        let material = match (self.kty.as_str(), self.crv.as_deref()) {
-            ("RSA", _) => Material::Rsa {
-                n: integer(&self.n)?,
-                e: integer(&self.e)?,
-            },
-            ("EC", Some("P-256")) => Material::P256(point(32)?),
-            ("EC", Some("P-384")) => Material::P384(point(48)?),
-            ("OKP", Some("Ed25519")) => Material::Ed25519(part(&self.x)?),
-            _ => return None,
-        };
-        Some(Key { alg, material })
+fn key(jwk: &Jwk) -> Option<Key> {
+    if jwk
+        .common
+        .public_key_use
+        .as_ref()
+        .is_some_and(|u| *u != PublicKeyUse::Signature)
+    {
+        return None;
     }
+    let mut algorithms = match &jwk.algorithm {
+        AlgorithmParameters::RSA(rsa) => {
+            let n = URL_SAFE_NO_PAD.decode(&rsa.n).ok()?;
+            let leading_zeros = n.iter().take_while(|b| **b == 0).count();
+            if n.len() - leading_zeros < MIN_RSA_BYTES {
+                return None;
+            }
+            vec![
+                Alg::Rs256,
+                Alg::Rs384,
+                Alg::Rs512,
+                Alg::Ps256,
+                Alg::Ps384,
+                Alg::Ps512,
+            ]
+        }
+        AlgorithmParameters::EllipticCurve(ec) => match ec.curve {
+            EllipticCurve::P256 => vec![Alg::Es256],
+            EllipticCurve::P384 => vec![Alg::Es384],
+            _ => return None,
+        },
+        AlgorithmParameters::OctetKeyPair(okp) if okp.curve == EllipticCurve::Ed25519 => {
+            vec![Alg::EdDsa]
+        }
+        // Symmetric keys above all.
+        _ => return None,
+    };
+    if let Some(own) = jwk.common.key_algorithm {
+        // A key meant for an algorithm that is not supported is unusable.
+        let own = Alg::parse(serde_json::to_value(own).ok()?.as_str()?)?;
+        algorithms.retain(|a| *a == own);
+    }
+    Some(Key {
+        algorithms,
+        decoding: DecodingKey::from_jwk(jwk).ok()?,
+    })
 }
 
 /// The usable signing keys of a JWKS, by `kid`.
 #[derive(Debug, Default)]
-pub struct KeySet(std::collections::HashMap<String, Key>);
+pub struct KeySet(HashMap<String, Key>);
 
 impl KeySet {
     /// Parses a JWKS document. Keys that cannot be used (no `kid`, encryption keys, unknown
@@ -228,8 +219,8 @@ impl KeySet {
             keys.iter()
                 .filter_map(|k| {
                     let jwk = Jwk::deserialize(k).ok()?;
-                    let key = jwk.key()?;
-                    Some((jwk.kid?, key))
+                    let key = key(&jwk)?;
+                    Some((jwk.common.key_id?, key))
                 })
                 .collect(),
         ))

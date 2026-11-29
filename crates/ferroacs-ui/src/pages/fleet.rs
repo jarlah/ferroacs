@@ -10,11 +10,11 @@ use crate::components::{
     thousands, toaster, view_result,
 };
 use crate::server::{
-    JobRow, JobView, LinkedIdentity, ProfileView, UnitTypeRow, UnitTypeView, UserList, all_jobs,
-    create_group, create_job, create_profile, create_unit_type, create_user, delete_user, get_job,
-    get_profile, get_unit_type, grant, group_count, job_status, link_identity, nodes, revoke,
-    save_profile, set_profile_param, syslog_search, trigger_releases, unit_types, unlink_identity,
-    users,
+    JobRow, JobView, LinkedIdentity, ProfileView, UnitTypeRow, UnitTypeView, UserList, UserView,
+    all_jobs, create_group, create_job, create_profile, create_unit_type, create_user, delete_user,
+    get_job, get_profile, get_unit_type, grant, group_count, job_status, link_identity, nodes,
+    revoke, save_profile, set_profile_param, syslog_search, trigger_releases, unit_types,
+    unlink_identity, user_detail, users,
 };
 
 fn param_i64(key: &'static str) -> impl Fn() -> i64 + Copy {
@@ -627,14 +627,10 @@ pub fn UsersPage() -> impl IntoView {
                 let ts: Vec<(i64, String)> = types.get().and_then(Result::ok).unwrap_or_default().into_iter().map(|t| (t.unit_type.id.get(), t.unit_type.name.to_string())).collect();
                 view! { <div class="card"><div class="table-wrap"><table class="table cards">
                     <thead><tr><th>"User"</th><th>"Role"</th><th>"Unit types"</th>{identities.then(|| view! { <th>"Identity provider"</th> })}<th></th></tr></thead>
-                    <tbody>{rows.into_iter().map(|r| { let uid = r.user.id.get(); let name_of = |id: i64| ts.iter().find(|(i, _)| *i == id).map_or(id.to_string(), |(_, n)| n.clone()); view! {
-                        <tr><td data-label="User">{r.user.username.to_string()}</td><td data-label="Role">{badge(if r.user.role == ferroacs_model::api::Role::Admin { "primary" } else { "" }, r.user.role.as_str())}</td>
+                    <tbody>{rows.into_iter().map(|r| { let uid = r.user.id.get(); view! {
+                        <tr><td data-label="User"><a href=format!("/users/{uid}")>{r.user.username.to_string()}</a></td><td data-label="Role">{badge(if r.user.role == ferroacs_model::api::Role::Admin { "primary" } else { "" }, r.user.role.as_str())}</td>
                             <td data-label="Unit types" class="wrap">
-                                <div class="row">{r.scopes.iter().map(|(pid, u, p)| { let pid = *pid; view! { <span class="badge plain">{format!("{}{}", name_of(*u), p.map(|p| format!(" / profile {p}")).unwrap_or_default())}
-                                    <a href="#" on:click=move |e| { e.prevent_default(); leptos::task::spawn_local(async move { let _ = revoke(pid).await; list.refetch(); }); }>" ×"</a></span> }}).collect_view()}
-                                <select class="input" style="max-width:180px" on:change=move |e| { if let Ok(u) = event_target_value(&e).parse::<i64>() {
-                                    leptos::task::spawn_local(async move { match grant(uid, u, None).await { Ok(()) => { toast.ok("Granted"); list.refetch(); } Err(e) => toast.error(msg(&e)) } }); } }>
-                                    <option>"Grant…"</option>{ts.iter().map(|(i, n)| view! { <option value=i.to_string()>{n.clone()}</option> }).collect_view()}</select></div></td>
+                                <ScopesCell user=uid scopes=r.scopes.clone() unit_types=ts.clone() on_change=move || list.refetch()/></td>
                             {identities.then(|| view! { <td data-label="Identity provider" class="wrap">
                                 <IdentityCell user=uid identity=r.identity.clone() providers=providers.clone() on_change=move || list.refetch()/></td> })}
                             <td><ConfirmButton label="Delete" title="Delete user?" message=format!("{} loses access immediately.", r.user.username) class="sm danger"
@@ -642,6 +638,78 @@ pub fn UsersPage() -> impl IntoView {
                     }}).collect_view()}</tbody></table></div></div> }
             })}
         </Transition>
+    }
+}
+
+/// A user's unit type grants, with controls to add and remove them.
+#[component]
+fn ScopesCell(
+    user: i64,
+    scopes: Vec<(i64, i64, Option<i64>)>,
+    unit_types: Vec<(i64, String)>,
+    on_change: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let toast = toaster();
+    let name_of = |id: i64| {
+        unit_types
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map_or(id.to_string(), |(_, n)| n.clone())
+    };
+    view! {
+        <div class="row">{scopes.iter().map(|(pid, u, p)| { let pid = *pid; view! { <span class="badge plain">{format!("{}{}", name_of(*u), p.map(|p| format!(" / profile {p}")).unwrap_or_default())}
+            <a href="#" on:click=move |e| { e.prevent_default(); leptos::task::spawn_local(async move { let _ = revoke(pid).await; on_change(); }); }>" ×"</a></span> }}).collect_view()}
+        <select class="input" style="max-width:180px" on:change=move |e| { if let Ok(u) = event_target_value(&e).parse::<i64>() {
+            leptos::task::spawn_local(async move { match grant(user, u, None).await { Ok(()) => { toast.ok("Granted"); on_change(); } Err(e) => toast.error(msg(&e)) } }); } }>
+            <option>"Grant…"</option>{unit_types.iter().map(|(i, n)| view! { <option value=i.to_string()>{n.clone()}</option> }).collect_view()}</select></div>
+    }
+}
+
+#[component]
+pub fn UserPage() -> impl IntoView {
+    let id = param_i64("id");
+    let data = Resource::new(id, user_detail);
+    let types = Resource::new(|| (), |()| unit_types());
+    let toast = toaster();
+    let navigate = use_navigate();
+    view! {
+        <Transition fallback=|| view! { <div class="card"><Loading rows=6/></div> }>
+            {move || { let navigate = navigate.clone(); view_result(data.get(), move |UserView { providers, row }: UserView| {
+                let ts: Vec<(i64, String)> = types.get().and_then(Result::ok).unwrap_or_default().into_iter().map(|t| (t.unit_type.id.get(), t.unit_type.name.to_string())).collect();
+                let uid = row.user.id.get();
+                let admin = row.user.role == ferroacs_model::api::Role::Admin;
+                let unlinkable = providers.is_empty() && row.identity.is_none();
+                let unlinked = row.identity.is_none();
+                view! {
+                    <div class="crumbs"><a href="/users">"Users"</a></div>
+                    <div class="page-head">
+                        <div><h1>{row.user.username.to_string()}</h1>
+                            <div class="sub row">{badge(if admin { "primary" } else { "" }, row.user.role.as_str())}<span>{row.user.full_name.clone()}</span></div></div>
+                        <div class="actions"><ConfirmButton label="Delete" title="Delete user?" message=format!("{} loses access immediately.", row.user.username) class="danger"
+                            on_confirm=move || { let navigate = navigate.clone(); leptos::task::spawn_local(async move { match delete_user(uid).await { Ok(()) => { toast.ok("Deleted"); navigate("/users", Default::default()); } Err(e) => toast.error(msg(&e)) } }) }/></div>
+                    </div>
+                    <div class="card card-body stack" style="margin-bottom:var(--space-4)">
+                        <h2>"Identity provider"</h2>
+                        {if unlinkable { view! { <p class="small">"No identity provider is configured."</p> }.into_any() } else { view! {
+                            {unlinked.then(|| view! { <p class="small">"Not linked to an identity."</p> })}
+                            <IdentityCell user=uid identity=row.identity.clone() providers=providers on_change=move || data.refetch()/> }.into_any() }}
+                    </div>
+                    <div class="card card-body stack">
+                        <h2>"Unit types"</h2>
+                        {admin.then(|| view! { <p class="small">"Admins see everything, whatever is granted here."</p> })}
+                        <ScopesCell user=uid scopes=row.scopes unit_types=ts on_change=move || data.refetch()/>
+                    </div>
+                }
+            }) }}
+        </Transition>
+    }
+}
+
+/// Reloads onto the sign-in page, for when an action ended the viewer's own session.
+fn to_login() {
+    #[cfg(feature = "hydrate")]
+    if let Some(w) = web_sys::window() {
+        let _ = w.location().set_href("/login");
     }
 }
 
@@ -685,18 +753,19 @@ fn IdentityCell(
     view! {
         <div class="row">
             {identity.map(|i| view! { <span class="badge plain" title=format!("Subject {}", i.subject)>{i.provider.clone()}</span> <span class="small mono">{i.subject.clone()}</span>
-                <ConfirmButton label="Unlink" title="Unlink identity?" message="This user will no longer be matched to the identity at the provider.".to_owned() class="sm ghost"
-                    on_confirm=move || leptos::task::spawn_local(async move { match unlink_identity(user).await { Ok(()) => { toast.ok("Unlinked"); on_change(); } Err(e) => toast.error(msg(&e)) } })/> })}
+                <ConfirmButton label="Unlink" title="Unlink identity?" message="This user will no longer be matched to the identity at the provider. All their sessions and API tokens are deleted.".to_owned() class="sm ghost"
+                    on_confirm=move || leptos::task::spawn_local(async move { match unlink_identity(user).await { Ok(true) => to_login(), Ok(false) => { toast.ok("Unlinked"); on_change(); } Err(e) => toast.error(msg(&e)) } })/> })}
             {can_link.then(|| view! { <button class="btn sm ghost" type="button" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>{if linked { "Relink" } else { "Link" }}</button> })}
             <Show when=move || open.get()>
                 <form class="row" on:submit=move |ev: leptos::ev::SubmitEvent| { ev.prevent_default();
                     let p = providers.with_value(|p| chosen_provider(provider, p));
                     let s = subject.get_untracked().trim().to_owned();
-                    leptos::task::spawn_local(async move { match link_identity(user, p, s).await { Ok(()) => { toast.ok("Linked"); on_change(); } Err(e) => toast.error(msg(&e)) } }); }>
+                    leptos::task::spawn_local(async move { match link_identity(user, p, s).await { Ok(true) => to_login(), Ok(false) => { toast.ok("Linked"); on_change(); } Err(e) => toast.error(msg(&e)) } }); }>
                     <select class="input" style="max-width:180px" aria-label="Identity provider" on:change=move |e| provider.set(event_target_value(&e))>
                         {provider_options(providers.get_value(), &provider.get_untracked())}</select>
                     <input class="input" style="max-width:220px" aria-label="OIDC subject" placeholder="OIDC subject" required prop:value=move || subject.get() on:input=move |e| subject.set(event_target_value(&e))/>
                     <button class="btn sm primary" type="submit">"Save"</button>
+                    {linked.then(|| view! { <span class="small">"A new identity deletes this user's sessions and API tokens."</span> })}
                 </form>
             </Show>
         </div>

@@ -133,6 +133,15 @@ pub struct RoleMap {
     pub read_only: Vec<String>,
 }
 
+/// A provider named, or not named, in a way that picks none.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProviderError {
+    #[error("unknown provider {0} (configured: {1})")]
+    Unknown(ProviderId, String),
+    #[error("several providers are configured, name one of: {0}")]
+    Ambiguous(String),
+}
+
 /// A secret whose `Debug` output never contains it.
 #[derive(Clone)]
 pub struct Secret(String);
@@ -365,10 +374,34 @@ impl OidcConfig {
             .collect()
     }
 
-    /// The identity a user gets when linked to `subject` at provider `id`.
-    pub fn identity(&self, id: &ProviderId, subject: OidcSubject) -> Option<OidcIdentity> {
-        self.providers.get(id).map(|p| OidcIdentity {
-            issuer: p.issuer.clone(),
+    /// The identity a user gets when linked to `subject`. The provider may be left out when
+    /// exactly one is configured.
+    pub fn identity(
+        &self,
+        provider: Option<&ProviderId>,
+        subject: OidcSubject,
+    ) -> Result<OidcIdentity, ProviderError> {
+        let configured = || {
+            self.providers
+                .keys()
+                .map(ProviderId::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let config = match provider {
+            Some(id) => self
+                .providers
+                .get(id)
+                .ok_or_else(|| ProviderError::Unknown(id.clone(), configured()))?,
+            None => self
+                .providers
+                .values()
+                .next()
+                .filter(|_| self.providers.len() == 1)
+                .ok_or_else(|| ProviderError::Ambiguous(configured()))?,
+        };
+        Ok(OidcIdentity {
+            issuer: config.issuer.clone(),
             subject,
         })
     }
@@ -649,6 +682,27 @@ mod tests {
         ] {
             assert!(parse(&format!("{line}\n{STAFF}")).is_err(), "{line}");
         }
+    }
+
+    #[test]
+    fn the_provider_may_be_implied_only_when_there_is_one() {
+        let subject = || OidcSubject::try_from("s").unwrap();
+        let staff: ProviderId = "staff".parse().unwrap();
+        let ghost: ProviderId = "ghost".parse().unwrap();
+        let one = parse(STAFF).unwrap();
+        assert_eq!(
+            one.identity(None, subject()).unwrap(),
+            one.identity(Some(&staff), subject()).unwrap()
+        );
+        let two = parse(&format!("{STAFF}{PARTNERS}")).unwrap();
+        assert_eq!(
+            two.identity(None, subject()),
+            Err(ProviderError::Ambiguous("staff, partners".into()))
+        );
+        assert_eq!(
+            two.identity(Some(&ghost), subject()),
+            Err(ProviderError::Unknown(ghost, "staff, partners".into()))
+        );
     }
 
     #[test]

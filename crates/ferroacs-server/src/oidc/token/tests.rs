@@ -452,12 +452,18 @@ async fn rejects_id_tokens_as_bearer_tokens() {
         }
         key.token_with(&header, &idp.claims())
     };
-    for typ in [None, Some("at+jwt"), Some("AT+JWT"), Some("JWT")] {
+    for typ in [
+        None,
+        Some("at+jwt"),
+        Some("AT+JWT"),
+        Some("application/at+jwt"),
+        Some("JWT"),
+    ] {
         p.verify_access_token(&typed(typ))
             .await
             .unwrap_or_else(|e| panic!("{typ:?}: {e}"));
     }
-    for typ in ["id+jwt", "logout+jwt", ""] {
+    for typ in ["id+jwt", "logout+jwt", "application/jwt", ""] {
         assert!(
             matches!(
                 rejection(&p, &typed(Some(typ))).await,
@@ -481,7 +487,7 @@ async fn rejects_forged_signatures_and_algorithms() {
         "{}.{payload}.",
         b64(json!({"alg": "none", "kid": "k1"}).to_string())
     );
-    assert_eq!(rejection(&p, &none).await, JwsError::Algorithm.into());
+    assert_eq!(rejection(&p, &none).await, JwsError::Malformed.into());
 
     // HS256 keyed with the public key.
     let signed = format!(
@@ -525,6 +531,27 @@ async fn rejects_forged_signatures_and_algorithms() {
             JwsError::Malformed.into(),
             "{junk}"
         );
+    }
+}
+
+#[tokio::test]
+async fn ignores_symmetric_and_undersized_keys() {
+    let key = TestKey::es256("k1");
+    let idp = Idp::start(&[&key]).await;
+    // A 1024-bit modulus, an HMAC secret and an encryption key next to a good key.
+    let modulus = b64([[0x80].as_slice(), &[1; 127]].concat());
+    idp.lock().jwks.extend([
+        json!({"kty": "RSA", "kid": "weak", "n": modulus, "e": "AQAB"}),
+        json!({"kty": "oct", "kid": "hmac", "k": b64([7; 32])}),
+        json!({"kty": "RSA", "kid": "enc", "use": "enc", "n": modulus, "e": "AQAB"}),
+    ]);
+    let p = providers(&idp, patient());
+    p.verify_access_token(&key.token(&idp.claims()))
+        .await
+        .expect("the good key");
+    for kid in ["weak", "hmac", "enc"] {
+        let token = key.token_with(&json!({"alg": "RS256", "kid": kid}), &idp.claims());
+        assert_eq!(rejection(&p, &token).await, Rejection::UnknownKid, "{kid}");
     }
 }
 

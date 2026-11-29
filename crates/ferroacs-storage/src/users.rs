@@ -83,26 +83,55 @@ fn user_write_error(e: sqlx::Error) -> StorageError {
     }
 }
 
+pub use ferroacs_model::api::Revoked;
+
 /// Links or relinks a user to an IdP identity; `None` unlinks.
+///
+/// Changing or removing an existing link also deletes all the user's UI sessions and API
+/// tokens: whoever held the old identity must not keep a way in.
 pub async fn set_identity(
     pool: &PgPool,
     id: UserId,
     identity: Option<&OidcIdentity>,
-) -> StorageResult<()> {
-    let n = sqlx::query!(
+) -> StorageResult<Revoked> {
+    let mut tx = pool.begin().await?;
+    // The row lock also holds back new sessions and tokens of this user until the commit.
+    let old = sqlx::query!(
+        "SELECT oidc_issuer, oidc_subject FROM users WHERE id = $1 FOR UPDATE",
+        id as UserId
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(StorageError::NotFound("user"))?;
+    sqlx::query!(
         "UPDATE users SET oidc_issuer = $2, oidc_subject = $3 WHERE id = $1",
         id as UserId,
         identity.map(|i| i.issuer.as_str()),
         identity.map(|i| i.subject.as_str()),
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await
-    .map_err(user_write_error)?
-    .rows_affected();
-    if n == 0 {
-        return Err(StorageError::NotFound("user"));
+    .map_err(user_write_error)?;
+    let replaced = old
+        .oidc_issuer
+        .zip(old.oidc_subject)
+        .is_some_and(|(issuer, subject)| {
+            identity.is_none_or(|new| new.issuer != issuer || new.subject.as_str() != subject)
+        });
+    let mut revoked = Revoked::default();
+    if replaced {
+        revoked.sessions = sqlx::query!("DELETE FROM ui_sessions WHERE user_id = $1", id as UserId)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        revoked.api_tokens =
+            sqlx::query!("DELETE FROM api_tokens WHERE user_id = $1", id as UserId)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
     }
-    Ok(())
+    tx.commit().await?;
+    Ok(revoked)
 }
 
 /// The user and their password hash (`None` for users without a password).

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use clap::Subcommand;
 use ferroacs_model::ids::{OidcSubject, ProviderId, Username};
-use ferroacs_storage::users::{self, NewUser, OidcIdentity, Role, User};
+use ferroacs_storage::users::{self, NewUser, OidcIdentity, Revoked, Role, User};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
@@ -26,7 +26,8 @@ pub enum AdminCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum UserCommand {
-    /// Create a user without a password.
+    /// Create a user without a password. Until OIDC login is active, such a user cannot sign
+    /// in to the UI.
     Create {
         #[arg(long)]
         username: Username,
@@ -50,7 +51,8 @@ pub enum UserCommand {
         #[arg(long)]
         role: Role,
     },
-    /// Link or relink a user to an IdP subject.
+    /// Link or relink a user to an IdP subject. Relinking deletes the user's sessions and API
+    /// tokens.
     SetSubject {
         #[arg(long)]
         username: Username,
@@ -97,35 +99,17 @@ fn parse_lifetime(s: &str) -> Result<time::Duration, String> {
         .ok_or_else(error)
 }
 
-/// The identity for `subject`; the provider may be omitted when there is only one.
+/// The identity for `subject` in the configured providers.
 fn identity(
     config: &Config,
-    provider: Option<ProviderId>,
+    provider: Option<&ProviderId>,
     subject: OidcSubject,
 ) -> anyhow::Result<OidcIdentity> {
     let Some(oidc) = &config.oidc else {
         anyhow::bail!("--oidc-subject needs OIDC providers in the configuration ([oidc])");
     };
-    let configured = || {
-        oidc.providers
-            .keys()
-            .map(ProviderId::as_str)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let only = oidc
-        .providers
-        .keys()
-        .next()
-        .filter(|_| oidc.providers.len() == 1);
-    let Some(id) = provider.or_else(|| only.cloned()) else {
-        anyhow::bail!(
-            "several providers are configured, choose one with --provider ({})",
-            configured()
-        );
-    };
-    oidc.identity(&id, subject)
-        .ok_or_else(|| anyhow::anyhow!("unknown provider {id} (configured: {})", configured()))
+    oidc.identity(provider, subject)
+        .map_err(|e| anyhow::anyhow!("--provider: {e}"))
 }
 
 async fn find(pool: &PgPool, username: &Username) -> anyhow::Result<User> {
@@ -172,8 +156,9 @@ async fn user(config: &Config, pool: &PgPool, command: UserCommand) -> anyhow::R
             oidc_subject,
         } => {
             let identity = oidc_subject
-                .map(|s| identity(config, provider, s))
+                .map(|s| identity(config, provider.as_ref(), s))
                 .transpose()?;
+            let first_user = users::count(pool).await? == 0;
             users::insert(
                 pool,
                 NewUser {
@@ -185,6 +170,7 @@ async fn user(config: &Config, pool: &PgPool, command: UserCommand) -> anyhow::R
                 },
             )
             .await?;
+            warn_no_password(&username, first_user);
             Ok(format!("created user {username} ({})", role.as_str()))
         }
         UserCommand::SetRole { username, role } => {
@@ -197,15 +183,35 @@ async fn user(config: &Config, pool: &PgPool, command: UserCommand) -> anyhow::R
             provider,
             oidc_subject,
         } => {
-            let identity = identity(config, provider, oidc_subject)?;
+            let identity = identity(config, provider.as_ref(), oidc_subject)?;
             let user = find(pool, &username).await?;
-            users::set_identity(pool, user.id, Some(&identity)).await?;
-            Ok(format!(
+            let revoked = users::set_identity(pool, user.id, Some(&identity)).await?;
+            let mut out = format!(
                 "linked {username} to subject {} at {}",
                 identity.subject, identity.issuer
-            ))
+            );
+            if revoked != Revoked::default() {
+                let _ = write!(
+                    out,
+                    "; revoked {} sessions and {} API tokens",
+                    revoked.sessions, revoked.api_tokens
+                );
+            }
+            Ok(out)
         }
         UserCommand::List => list(config, pool).await,
+    }
+}
+
+/// Only while OIDC login does not exist yet (design/OIDC.md §11): phase 2 removes this.
+fn warn_no_password(username: &Username, first_user: bool) {
+    tracing::warn!(
+        "{username} has no password and OIDC login is not active yet, so they cannot sign in to the UI. To set a password, get an admin's token (`ferroacs-server token create --username <admin> --expires 1d`) and send it to PUT /api/v1/users/{{id}}."
+    );
+    if first_user {
+        tracing::warn!(
+            "the database now has a user, so FERROACS_ADMIN_PASSWORD will no longer create `admin`"
+        );
     }
 }
 

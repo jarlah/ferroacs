@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 
 use super::cache::{CachePolicy, DiscoveryCache, KeyError, Status, http_client};
 use super::config::{ApiResource, OidcConfig, ProviderConfig};
-use super::jws::{self, Alg, JwsError, Unverified};
+use super::jws::{self, JwsError};
 
 /// Clock skew tolerated for `exp` and `nbf`.
 const LEEWAY_SECS: i64 = 60;
@@ -127,21 +127,28 @@ impl Providers {
             .ok_or(Rejection::NoIssuer)?;
         let provider = self.by_issuer(issuer).ok_or(Rejection::UnknownIssuer)?;
         let api = provider.config.api.as_ref().ok_or(Rejection::NoApi)?;
-        let alg = Alg::parse(&jwt.header.alg)
+        let alg = jwt
+            .alg
             .filter(|a| api.algorithms.contains(a))
             .ok_or(Rejection::Jws(JwsError::Algorithm))?;
-        let kid = jwt.header.kid.as_deref().ok_or(Rejection::UnknownKid)?;
+        let kid = jwt.kid.as_deref().ok_or(Rejection::UnknownKid)?;
         let key = provider.cache.key(kid).await.map_err(|e| match e {
             KeyError::Unavailable => BearerError::Unavailable(provider.id.clone()),
             KeyError::UnknownKid => Rejection::UnknownKid.into(),
         })?;
-        jwt.verify(alg, &key).map_err(Rejection::from)?;
-        let subject = check_access_claims(&jwt, &provider.config, api, OffsetDateTime::now_utc())?;
+        let claims = jwt.verify(alg, &key).map_err(Rejection::from)?;
+        let subject = check_access_claims(
+            jwt.typ.as_deref(),
+            &claims,
+            &provider.config,
+            api,
+            OffsetDateTime::now_utc(),
+        )?;
         Ok(VerifiedToken {
             provider: provider.id.clone(),
             issuer: provider.config.issuer.clone(),
             subject,
-            claims: jwt.claims,
+            claims,
         })
     }
 }
@@ -165,12 +172,12 @@ fn timestamp(claims: &Map<String, Value>, name: &str) -> Result<Option<f64>, ()>
 
 /// Everything but the signature, which the caller has checked.
 fn check_access_claims(
-    jwt: &Unverified<'_>,
+    typ: Option<&str>,
+    claims: &Map<String, Value>,
     provider: &ProviderConfig,
     api: &ApiResource,
     now: OffsetDateTime,
 ) -> Result<OidcSubject, Rejection> {
-    let claims = &jwt.claims;
     let audience = audiences(claims).ok_or(Rejection::Audience)?;
     if !audience.contains(&api.audience.as_str()) {
         return Err(Rejection::Audience);
@@ -208,12 +215,12 @@ fn check_access_claims(
     {
         return Err(Rejection::NotAccessToken("it has no scope or scp claim"));
     }
-    if jwt
-        .header
-        .typ
-        .as_deref()
-        .is_some_and(|t| !t.eq_ignore_ascii_case("at+jwt") && !t.eq_ignore_ascii_case("JWT"))
-    {
+    // RFC 9068 §4 names the first two; many IdPs still send plain `JWT`.
+    if typ.is_some_and(|t| {
+        !["at+jwt", "application/at+jwt", "JWT"]
+            .iter()
+            .any(|ok| t.eq_ignore_ascii_case(ok))
+    }) {
         return Err(Rejection::NotAccessToken("unexpected typ header"));
     }
 

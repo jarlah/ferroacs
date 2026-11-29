@@ -430,6 +430,13 @@ pub struct ProviderInfo {
     pub issuer: String,
 }
 
+/// What changing a user's identity took away.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revoked {
+    pub sessions: u64,
+    pub api_tokens: u64,
+}
+
 /// A permission: a unit type, optionally narrowed to one profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {

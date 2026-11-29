@@ -530,22 +530,24 @@ pub enum UserCmd {
         auth_password: Option<String>,
         #[arg(long, default_value = "operator")]
         role: String,
-        /// OIDC provider of `--oidc-subject`.
+        /// OIDC provider of `--oidc-subject`; optional when the server has only one.
         #[arg(long, requires = "oidc_subject")]
         provider: Option<String>,
         /// Link the user to this subject at the provider.
-        #[arg(long, requires = "provider")]
+        #[arg(long)]
         oidc_subject: Option<String>,
     },
-    /// Link or relink a user to an OIDC provider subject.
+    /// Link or relink a user to an OIDC provider subject. Relinking deletes the user's
+    /// sessions and API tokens.
     SetSubject {
         id: i64,
+        /// Optional when the server has only one provider.
         #[arg(long)]
-        provider: String,
+        provider: Option<String>,
         #[arg(long)]
         oidc_subject: String,
     },
-    /// Remove a user's link to an OIDC provider.
+    /// Remove a user's link to an OIDC provider, with their sessions and API tokens.
     UnsetSubject {
         id: i64,
     },
@@ -1164,7 +1166,6 @@ mod tests {
         for incomplete in [
             &["user", "create", "bob"][..],
             &["--password", "admin-pw", "user", "create", "bob"],
-            &["user", "create", "bob", "--oidc-subject", "s"],
             &[
                 "user",
                 "create",

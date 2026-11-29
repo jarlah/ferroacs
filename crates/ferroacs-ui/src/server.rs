@@ -831,9 +831,56 @@ pub struct UserList {
     pub users: Vec<UserRow>,
 }
 
+/// One user with the providers they can be linked to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserView {
+    pub providers: Vec<(String, String)>,
+    pub row: UserRow,
+}
+
+#[cfg(feature = "ssr")]
+async fn user_row(
+    pool: &sqlx::PgPool,
+    providers: &[ferroacs_model::api::ProviderInfo],
+    user: User,
+    identity: Option<ferroacs_model::api::OidcIdentity>,
+) -> Result<UserRow, ServerFnError> {
+    let scopes = ferroacs_storage::users::scopes(pool, user.id)
+        .await
+        .map_err(err)?
+        .into_iter()
+        .map(|(id, s)| {
+            (
+                id,
+                s.unit_type_id.get(),
+                s.profile_id.map(ferroacs_model::ids::ProfileId::get),
+            )
+        })
+        .collect();
+    let identity = identity.map(|i| LinkedIdentity {
+        provider: providers
+            .iter()
+            .find(|p| p.issuer == i.issuer)
+            .map_or(i.issuer, |p| p.display_name.clone()),
+        subject: i.subject.into_inner(),
+    });
+    Ok(UserRow {
+        user,
+        identity,
+        scopes,
+    })
+}
+
+#[cfg(feature = "ssr")]
+fn provider_choices(providers: &[ferroacs_model::api::ProviderInfo]) -> Vec<(String, String)> {
+    providers
+        .iter()
+        .map(|p| (p.id.to_string(), p.display_name.clone()))
+        .collect()
+}
+
 #[server(prefix = "/ui-fn")]
 pub async fn users() -> Result<UserList, ServerFnError> {
-    use ferroacs_storage::users;
     // Context is read before the first await: it is gone afterwards during server rendering.
     let providers = expect_context::<Ctx>().providers;
     let (pool, p) = auth().await?;
@@ -841,38 +888,34 @@ pub async fn users() -> Result<UserList, ServerFnError> {
         return Err(deny());
     }
     let mut out = Vec::new();
-    for (u, identity) in users::list_with_identities(&pool).await.map_err(err)? {
-        let scopes = users::scopes(&pool, u.id)
-            .await
-            .map_err(err)?
-            .into_iter()
-            .map(|(id, s)| {
-                (
-                    id,
-                    s.unit_type_id.get(),
-                    s.profile_id.map(ferroacs_model::ids::ProfileId::get),
-                )
-            })
-            .collect();
-        let identity = identity.map(|i| LinkedIdentity {
-            provider: providers
-                .iter()
-                .find(|p| p.issuer == i.issuer)
-                .map_or(i.issuer, |p| p.display_name.clone()),
-            subject: i.subject.into_inner(),
-        });
-        out.push(UserRow {
-            user: u,
-            identity,
-            scopes,
-        });
+    for (u, identity) in ferroacs_storage::users::list_with_identities(&pool)
+        .await
+        .map_err(err)?
+    {
+        out.push(user_row(&pool, &providers, u, identity).await?);
     }
     Ok(UserList {
-        providers: providers
-            .iter()
-            .map(|p| (p.id.to_string(), p.display_name.clone()))
-            .collect(),
+        providers: provider_choices(&providers),
         users: out,
+    })
+}
+
+#[server(prefix = "/ui-fn")]
+pub async fn user_detail(id: i64) -> Result<UserView, ServerFnError> {
+    let providers = expect_context::<Ctx>().providers;
+    let (pool, p) = auth().await?;
+    if !p.is_admin() {
+        return Err(deny());
+    }
+    let (user, identity) = ferroacs_storage::users::list_with_identities(&pool)
+        .await
+        .map_err(err)?
+        .into_iter()
+        .find(|(u, _)| u.id.get() == id)
+        .ok_or_else(|| ServerFnError::new("User not found"))?;
+    Ok(UserView {
+        providers: provider_choices(&providers),
+        row: user_row(&pool, &providers, user, identity).await?,
     })
 }
 
@@ -942,32 +985,41 @@ pub async fn create_user(
     Ok(())
 }
 
+/// Links or relinks a user. Returns whether that ended the caller's own session.
 #[server(prefix = "/ui-fn")]
 pub async fn link_identity(
     user: i64,
     provider: String,
     subject: String,
-) -> Result<(), ServerFnError> {
+) -> Result<bool, ServerFnError> {
     let providers = expect_context::<Ctx>().providers;
     let (pool, p) = auth().await?;
     if !p.is_admin() {
         return Err(deny());
     }
     let identity = identity(&providers, &provider, subject)?;
-    ferroacs_storage::users::set_identity(&pool, ferroacs_model::ids::UserId(user), Some(&identity))
-        .await
-        .map_err(err)
+    let revoked = ferroacs_storage::users::set_identity(
+        &pool,
+        ferroacs_model::ids::UserId(user),
+        Some(&identity),
+    )
+    .await
+    .map_err(err)?;
+    Ok(p.user.id.get() == user && revoked.sessions > 0)
 }
 
+/// Unlinks a user. Returns whether that ended the caller's own session.
 #[server(prefix = "/ui-fn")]
-pub async fn unlink_identity(user: i64) -> Result<(), ServerFnError> {
+pub async fn unlink_identity(user: i64) -> Result<bool, ServerFnError> {
     let (pool, p) = auth().await?;
     if !p.is_admin() {
         return Err(deny());
     }
-    ferroacs_storage::users::set_identity(&pool, ferroacs_model::ids::UserId(user), None)
-        .await
-        .map_err(err)
+    let revoked =
+        ferroacs_storage::users::set_identity(&pool, ferroacs_model::ids::UserId(user), None)
+            .await
+            .map_err(err)?;
+    Ok(p.user.id.get() == user && revoked.sessions > 0)
 }
 
 #[server(prefix = "/ui-fn")]

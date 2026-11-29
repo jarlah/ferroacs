@@ -1133,19 +1133,19 @@ struct UserInput {
 
 #[derive(Deserialize)]
 struct IdentityInput {
-    provider: ProviderId,
+    /// Optional when exactly one provider is configured.
+    provider: Option<ProviderId>,
     subject: OidcSubject,
 }
 
-/// The identity to store for `input`, if its provider is configured.
+/// The identity to store for `input`.
 fn identity(st: &AppState, input: IdentityInput) -> Result<OidcIdentity, ApiError> {
-    let oidc = st
-        .config
+    st.config
         .oidc
         .as_ref()
-        .ok_or_else(|| ApiError::bad("OIDC is not configured"))?;
-    oidc.identity(&input.provider, input.subject)
-        .ok_or_else(|| ApiError::bad(format!("unknown OIDC provider {}", input.provider)))
+        .ok_or_else(|| ApiError::bad("OIDC is not configured"))?
+        .identity(input.provider.as_ref(), input.subject)
+        .map_err(|e| ApiError::bad(e.to_string()))
 }
 
 #[derive(Serialize)]
@@ -1234,6 +1234,25 @@ async fn user_delete(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult
     ok()
 }
 
+/// Links, relinks (`Some`) or unlinks a user and reports what that revoked.
+async fn change_identity(
+    st: &AppState,
+    auth: &Auth,
+    id: UserId,
+    identity: Option<&OidcIdentity>,
+) -> ApiResult<Value> {
+    let revoked = users::set_identity(&st.pool, id, identity).await?;
+    tracing::info!(
+        user_id = %id,
+        by = %auth.user.username,
+        linked = identity.is_some(),
+        sessions_revoked = revoked.sessions,
+        tokens_revoked = revoked.api_tokens,
+        "OIDC identity changed"
+    );
+    Ok(Json(json!({ "ok": true, "revoked": revoked })))
+}
+
 async fn identity_put(
     State(st): S,
     auth: Auth,
@@ -1242,15 +1261,13 @@ async fn identity_put(
 ) -> ApiResult<Value> {
     auth.require_admin()?;
     let identity = identity(&st, input)?;
-    users::set_identity(&st.pool, UserId(id), Some(&identity)).await?;
-    ok()
+    change_identity(&st, &auth, UserId(id), Some(&identity)).await
 }
 
 /// Also works without `[oidc]`, to clear links left from when it was configured.
 async fn identity_delete(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
     auth.require_admin()?;
-    users::set_identity(&st.pool, UserId(id), None).await?;
-    ok()
+    change_identity(&st, &auth, UserId(id), None).await
 }
 
 async fn perm_list(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Vec<(i64, Scope)>> {

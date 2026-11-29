@@ -4,7 +4,7 @@
 use crate::common;
 
 use clap::Parser;
-use ferroacs_model::ids::Username;
+use ferroacs_model::ids::{ProviderId, Username};
 use ferroacs_server::Config;
 use ferroacs_storage::users::{self, Role};
 use reqwest::{Method, StatusCode};
@@ -111,6 +111,20 @@ async fn api_links_users_to_identities(pool: PgPool) {
     )
     .await;
     assert!(s.is_client_error(), "empty subject: {s}");
+
+    // With two providers, one must be named.
+    let (s, v) = send(
+        &server,
+        Method::POST,
+        "/users",
+        Some(json!({"username": "nopw", "role": "operator", "oidc": {"subject": "x"}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(
+        v["error"].as_str().unwrap().contains("staff, partners"),
+        "{v}"
+    );
 
     // A linked user needs no password, and then cannot log in with one.
     let (s, v) = send(
@@ -246,6 +260,112 @@ async fn api_links_users_to_identities(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
 }
 
+/// Gives a user a UI session and an API token.
+async fn give_access(pool: &PgPool, username: &str, secret: &str) {
+    let user = users::by_username(pool, username).await.unwrap().unwrap().0;
+    users::create_session(pool, user.id, secret, time::Duration::hours(1))
+        .await
+        .unwrap();
+    users::create_token(pool, user.id, "t", secret, None)
+        .await
+        .unwrap();
+}
+
+/// Whether the session and the token made by [`give_access`] still work.
+async fn has_access(pool: &PgPool, secret: &str) -> (bool, bool) {
+    (
+        users::user_for_session(pool, secret)
+            .await
+            .unwrap()
+            .is_some(),
+        users::user_for_token(pool, secret).await.unwrap().is_some(),
+    )
+}
+
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn changing_a_link_revokes_sessions_and_tokens(pool: PgPool) {
+    let mut config = config_with_oidc();
+    config
+        .oidc
+        .as_mut()
+        .unwrap()
+        .providers
+        .shift_remove(&"partners".parse::<ProviderId>().unwrap());
+    let server = common::start(pool.clone(), config).await;
+    create_admin(&pool).await;
+    let (s, v) = send(
+        &server,
+        Method::POST,
+        "/users",
+        Some(json!({"username": "olga", "role": "operator", "password": "olga-password"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let path = format!("/users/{}/oidc-identity", v["id"]);
+    give_access(&pool, "olga", "olga-1").await;
+    give_access(&pool, "admin", "bystander").await;
+    let put = async |subject: &str| {
+        // The only provider is implied.
+        let (s, v) = send(
+            &server,
+            Method::PUT,
+            &path,
+            Some(json!({ "subject": subject })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["revoked"].clone()
+    };
+    let nothing = json!({"sessions": 0, "api_tokens": 0});
+    let all = json!({"sessions": 1, "api_tokens": 1});
+
+    // Linking a user for the first time, or again to the same identity, takes nothing.
+    assert_eq!(put("first").await, nothing);
+    assert_eq!(put("first").await, nothing);
+    assert_eq!(
+        identity_of(&pool, "olga").await,
+        Some((STAFF_ISSUER.into(), "first".into()))
+    );
+    assert_eq!(has_access(&pool, "olga-1").await, (true, true));
+
+    // A failed relink takes nothing either.
+    let admin = users::by_username(&pool, "admin").await.unwrap().unwrap().0;
+    let taken = users::OidcIdentity {
+        issuer: STAFF_ISSUER.into(),
+        subject: "taken".parse().unwrap(),
+    };
+    users::set_identity(&pool, admin.id, Some(&taken))
+        .await
+        .unwrap();
+    let (s, _) = send(
+        &server,
+        Method::PUT,
+        &path,
+        Some(json!({"subject": "taken"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(has_access(&pool, "olga-1").await, (true, true));
+
+    // Relinking and unlinking do.
+    assert_eq!(put("second").await, all);
+    assert_eq!(has_access(&pool, "olga-1").await, (false, false));
+    give_access(&pool, "olga", "olga-2").await;
+    let (s, v) = send(&server, Method::DELETE, &path, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["revoked"], all);
+    assert_eq!(has_access(&pool, "olga-2").await, (false, false));
+    // The password still works, and other users keep their access.
+    let r = reqwest::Client::new()
+        .get(format!("{}/api/v1/whoami", server.base))
+        .basic_auth("olga", Some("olga-password"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(has_access(&pool, "bystander").await, (true, true));
+}
+
 #[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
 async fn without_oidc_users_cannot_be_linked(pool: PgPool) {
     let server = common::start(pool.clone(), common::config()).await;
@@ -328,12 +448,22 @@ async fn cli_links_users(pool: PgPool) {
         identity_of(&pool, "olga").await,
         Some((PARTNERS_ISSUER.into(), "p-olga".into()))
     );
+    // Without --provider the server decides, and with two providers it cannot.
+    let e = cli(&["user", "set-subject", &id, "--oidc-subject", "x"])
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("staff, partners"), "{e}");
     cli(&["user", "unset-subject", &id]).await.unwrap();
     assert_eq!(identity_of(&pool, "olga").await, None);
 }
 
 /// Runs the real binary against the test database, with no secret key and no client secret.
-async fn server_cli(pool: &PgPool, config: &std::path::Path, args: &[&str]) -> (bool, String) {
+/// Returns whether it succeeded, its stdout and its stderr.
+async fn server_cli(
+    pool: &PgPool,
+    config: &std::path::Path,
+    args: &[&str],
+) -> (bool, String, String) {
     let database: String = sqlx::query_scalar("SELECT current_database()::text")
         .fetch_one(pool)
         .await
@@ -351,12 +481,8 @@ async fn server_cli(pool: &PgPool, config: &std::path::Path, args: &[&str]) -> (
         .output()
         .await
         .unwrap();
-    let text = if out.status.success() {
-        out.stdout
-    } else {
-        out.stderr
-    };
-    (out.status.success(), String::from_utf8(text).unwrap())
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (out.status.success(), text(out.stdout), text(out.stderr))
 }
 
 #[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
@@ -378,14 +504,36 @@ async fn server_subcommands_bootstrap_and_recover(pool: PgPool) {
     let two = dir.join("two.toml");
     std::fs::write(&two, oidc_toml().replace("[providers.", "[oidc.providers.")).unwrap();
     let ok = async |config: &std::path::Path, args: &[&str]| {
-        let (success, out) = server_cli(&pool, config, args).await;
-        assert!(success, "{args:?}: {out}");
+        let (success, out, err) = server_cli(&pool, config, args).await;
+        assert!(success, "{args:?}: {err}");
         out.trim().to_owned()
     };
     let fails = async |config: &std::path::Path, args: &[&str], expected: &str| {
-        let (success, out) = server_cli(&pool, config, args).await;
-        assert!(!success && out.contains(expected), "{args:?}: {out}");
+        let (success, _, err) = server_cli(&pool, config, args).await;
+        assert!(!success && err.contains(expected), "{args:?}: {err}");
     };
+
+    // A new user has no password, which the command points out; the first one also takes
+    // the place of the bootstrap admin.
+    let (success, out, err) = server_cli(
+        &pool,
+        &one,
+        &[
+            "user",
+            "create",
+            "--username",
+            "carol",
+            "--role",
+            "read_only",
+        ],
+    )
+    .await;
+    assert!(success, "{err}");
+    assert_eq!(out.trim(), "created user carol (read_only)");
+    assert!(
+        err.contains("carol has no password") && err.contains("FERROACS_ADMIN_PASSWORD"),
+        "{err}"
+    );
 
     // The only provider is implied.
     ok(
@@ -450,6 +598,26 @@ async fn server_subcommands_bootstrap_and_recover(pool: PgPool) {
         "unknown provider ghost",
     )
     .await;
+    let linked = ok(&two, &[&relink[..], &["--provider", "partners"]].concat()).await;
+    assert!(!linked.contains("revoked"), "first link: {linked}");
+    give_access(&pool, "bob", "bob-1").await;
+    let relinked = ok(
+        &one,
+        &[
+            "user",
+            "set-subject",
+            "--username",
+            "bob",
+            "--oidc-subject",
+            "sub-bob-staff",
+        ],
+    )
+    .await;
+    assert!(
+        relinked.ends_with("revoked 1 sessions and 1 API tokens"),
+        "{relinked}"
+    );
+    assert_eq!(has_access(&pool, "bob-1").await, (false, false));
     ok(&two, &[&relink[..], &["--provider", "partners"]].concat()).await;
     assert_eq!(
         identity_of(&pool, "bob").await,
@@ -625,8 +793,15 @@ async fn users_page_renders_linked_providers(pool: PgPool) {
         .await
         .unwrap();
 
+    let detail = format!("/users/{}", admin.id);
     for (config, configured) in [(config_with_oidc(), true), (common::config(), false)] {
+        let user_page = render(&pool, config.clone(), &detail, "page-session").await;
+        assert!(user_page.contains("Identity provider"), "{user_page}");
+        assert!(user_page.contains("sub-admin"), "{user_page}");
+        assert_eq!(user_page.contains("Contoso"), configured, "{user_page}");
+
         let page = render(&pool, config, "/users", "page-session").await;
+        assert!(page.contains(&format!("href=\"{detail}\"")), "{page}");
         assert!(page.contains("sub-admin"), "{page}");
         // Without a configured provider the issuer stands in for the name.
         assert_eq!(page.contains("Contoso"), configured, "{page}");
