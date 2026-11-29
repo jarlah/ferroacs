@@ -714,18 +714,73 @@ optional browser smoke test can come later.
 
 ## 11. Implementation phases
 
-1. Config (`[oidc.providers.<id>]` + validation), per-provider discovery/JWKS cache, token
-   validation and `iss` routing as a library + unit tests (not yet wired into `resolve()`);
-   migration (nullable `password_hash`, expired-row sweep); server `user`/`token` subcommands;
-   API/UI/CLI user provisioning without passwords; API token max lifetime; disabling
-   `POST /api/v1/login`, Basic and the `admin` bootstrap.
-2. UI login/callback/logout routes (per provider, with mix-up checks), Leptos login page with
-   provider buttons; Keycloak compose profile + both realms; e2e 1–5, 13–15.
-3. Bearer JWTs wired into `resolve()` (plus the `WWW-Authenticate` change); CLI `login [--provider]`/`logout`/`whoami` with loopback + device flow; e2e 7–9, 17.
-4. Back-channel logout (per provider); e2e 6, 16.
-5. `scope_map`; e2e 10.
-6. Session list/revoke (API, UI user page, server CLI); e2e 11.
-7. Provider docs (Keycloak, Entra, Auth0, Okta/Google) and recovery docs (compose, k8s exec/Job) under `docs/`.
+| Phase | Outcome | Needs | e2e (§10) |
+|---|---|---|---|
+| 1. Foundations | Everything OIDC login builds on; authentication behaves as before | — | — |
+| 2. UI login and cut-over | People log in to the UI through the IdP; local password login is off | 1 | 1–5, 12, 14, 15, 13 (UI part) |
+| 3. API bearer and CLI | `ferroacs login` and IdP access tokens work | 2 | 7–9, 17, 13 (bearer part) |
+| 4. Back-channel logout | The IdP can end UI sessions | 2 | 6, 16 |
+| 5. Scope map | The IdP can manage unit-type/profile scopes | 3 | 10 |
+| 6. Session management | Admins list and revoke UI sessions | 2 | 11 |
+| 7. Documentation | Operators can set up a provider and recover from lockout | 1–6 | — |
+
+Phases 4 and 6 do not depend on phase 3 or on each other. A phase is done when its listed unit
+and e2e tests pass in CI. Master stays releasable after every phase: no phase leaves a deployment
+without a way to log in, and a setting that is not implemented yet never silently does nothing
+where access control depends on it.
+
+### Phase 1: Foundations
+- `[oidc.providers.<id>]` config and its validation (§2). The server logs a warning that OIDC
+  login is not active yet. A configured `scope_map` fails startup until phase 5.
+- Library code, not yet wired into any request: per-provider discovery/JWKS cache, token
+  validation and `iss` routing (§2, §6).
+- Migration `0008_oidc.sql` (nullable `password_hash`, which every password check treats as a
+  failed match) and the expired-row sweep (§3).
+- Server `user create|set-role|set-subject|list` and `token create` subcommands (§3).
+- Linking users to an identity: the `oidc` field and `oidc-identity` endpoints in the API, the
+  CLI equivalents, the UI user form and the provider shown on user pages (§3, §4). Passwords are
+  still accepted.
+- Unit tests: config validation, token validation (including ID token as bearer), bearer routing.
+
+### Phase 2: UI login and cut-over
+- Login, callback and logout routes with mix-up checks and `session_hours`; RP-initiated logout
+  (§2.1, §4).
+- Resolving an ID token to a user: linking, JIT, `role_map` (§3).
+- Leptos login page with provider buttons and callback errors (§4).
+- Provider status in `GET /api/v1/status`, `/metrics` and the login page (§2).
+- Cut-over, whenever `[oidc]` is configured: no `POST /api/v1/login`, HTTP Basic, `admin`
+  bootstrap or passwords on users; API token max lifetime (§3, §5). The warning from phase 1
+  goes away. Until phase 3 the CLI and API clients use API tokens.
+- Keycloak compose profile with both realms, and the CI job that runs the gated e2e tests (§9, §10).
+- Unit tests: RFC 9207 `iss`, `return_to`, role mapping, binding rules, concurrent JIT,
+  `username_prefix`/`username_taken`.
+
+### Phase 3: API bearer and CLI
+- Bearer JWTs in `resolve()`, with the bearer resolution rules and the `WWW-Authenticate` change
+  (§3, §6).
+- `GET /api/v1/auth/config` (§2).
+- CLI `login [--provider]` (loopback and device flow), `logout`, `whoami`, token cache and
+  credential precedence (§5).
+- Verify Keycloak's loopback port matching (§8).
+
+### Phase 4: Back-channel logout
+- `POST /auth/oidc/{id}/backchannel-logout` with `jti` replay protection (§6).
+- Unit tests: invalid and replayed `logout_token`.
+
+### Phase 5: Scope map
+- `scope_map` is accepted and applied at UI login and on bearer requests (§3).
+- `409` on local scope edits for affected users; warnings for unknown names and unit type renames
+  (§3, §4).
+- Unit tests: scope mapping.
+
+### Phase 6: Session management
+- Session list/revoke endpoints, `last_seen_at` updates, the UI Sessions table and server
+  `user sessions [--revoke-all]` (§4, §6). Works with local-password sessions too.
+
+### Phase 7: Documentation
+- Provider guides (Keycloak, Entra, Auth0, Okta/Google), recovery guides (compose, k8s exec/Job
+  with an example manifest) and upgrade notes on reviewing old API tokens, under `docs/`
+  (§3, §5, §8).
 
 ## 12. Resolved questions
 
