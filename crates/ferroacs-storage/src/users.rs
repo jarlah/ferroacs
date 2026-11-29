@@ -455,6 +455,8 @@ pub struct IdpSession<'a> {
     pub subject: &'a str,
     /// Sent back as `id_token_hint` when logging out at the IdP.
     pub id_token: &'a str,
+    /// `iat` of the ID token, by the IdP's clock.
+    pub issued_at: OffsetDateTime,
 }
 
 /// UI session: the cookie value is random; only its hash is stored. Created only if
@@ -470,6 +472,7 @@ pub async fn create_session(
 }
 
 /// A UI session from an IdP login, on the authority of the identity that was verified.
+/// Refused ([`StorageError::Revoked`]) if the IdP has ended its session in the meantime.
 pub async fn create_idp_session(
     pool: &PgPool,
     user: UserId,
@@ -492,6 +495,9 @@ async fn insert_session(
 ) -> StorageResult<()> {
     let mut tx = pool.begin().await?;
     lock_authority(&mut tx, user, authority).await?;
+    if let Some(idp) = &idp {
+        crate::oidc::refuse_ended(&mut tx, idp).await?;
+    }
     sqlx::query!(
         "INSERT INTO ui_sessions (id_hash, user_id, expires_at, oidc_issuer, oidc_sid, oidc_subject, id_token)
          VALUES ($1, $2, now() + make_interval(secs => $3), $4, $5, $6, $7)",

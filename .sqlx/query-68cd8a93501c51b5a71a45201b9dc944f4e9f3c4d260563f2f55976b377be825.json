@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM oidc_ended_sessions\n             WHERE issuer = $1 AND expires_at > now()\n               AND (sid_hash = $2 OR (subject_hash = $3 AND ended_at >= $4))) AS \"e!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "e!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "68cd8a93501c51b5a71a45201b9dc944f4e9f3c4d260563f2f55976b377be825"
+}

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO oidc_ended_sessions (issuer, sid_hash, subject_hash, ended_at, expires_at)\n         VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "709642576044b7183cd1eb5dd6db3d863160527b3282d53b0aeed8a309f1513f"
+}

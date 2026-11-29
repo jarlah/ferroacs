@@ -15,7 +15,7 @@ use super::config::{ApiResource, OidcConfig, ProviderConfig};
 use super::jws::{self, JwsError};
 
 /// Clock skew tolerated for `exp` and `nbf`.
-const LEEWAY_SECS: i64 = 60;
+pub(super) const LEEWAY_SECS: i64 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Rejection {
@@ -39,6 +39,8 @@ pub enum Rejection {
     NotYetValid,
     #[error("not an access token: {0}")]
     NotAccessToken(&'static str),
+    #[error("not a logout token: {0}")]
+    NotLogoutToken(&'static str),
     #[error("missing or invalid subject claim")]
     Subject,
     #[error("wrong issuer")]
@@ -237,6 +239,13 @@ fn timestamp(claims: &Map<String, Value>, name: &str) -> Result<Option<f64>, ()>
         None => Ok(None),
         Some(v) => v.as_f64().map(Some).ok_or(()),
     }
+}
+
+/// A NumericDate claim as a time, to the second; `None` if it is not there or is no date.
+pub(super) fn numeric_date(claims: &Map<String, Value>, name: &str) -> Option<OffsetDateTime> {
+    #[allow(clippy::cast_possible_truncation)] // out of range saturates, and is no date
+    let seconds = claims.get(name)?.as_f64()?.floor() as i64;
+    OffsetDateTime::from_unix_timestamp(seconds).ok()
 }
 
 /// A required `exp` and an optional `nbf`, with leeway for clock skew.

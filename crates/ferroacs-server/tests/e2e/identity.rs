@@ -852,12 +852,25 @@ async fn maintenance_deletes_expired_sessions_and_login_state(pool: PgPool) {
             .execute(&pool)
             .await
             .unwrap();
+        sqlx::query(
+            "INSERT INTO oidc_ended_sessions VALUES ('i', $1, NULL, now(), now() + $2::interval)",
+        )
+        .bind(key)
+        .bind(offset)
+        .execute(&pool)
+        .await
+        .unwrap();
     }
     let report = ferroacs_server::maintenance::run_once(&server.state)
         .await
         .unwrap();
-    assert_eq!(report.auth_rows_deleted, 3);
-    for table in ["ui_sessions", "oidc_login_states", "oidc_seen_jti"] {
+    assert_eq!(report.auth_rows_deleted, 4);
+    for table in [
+        "ui_sessions",
+        "oidc_login_states",
+        "oidc_seen_jti",
+        "oidc_ended_sessions",
+    ] {
         let n: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
                 .fetch_one(&pool)
@@ -888,6 +901,7 @@ async fn users_page_renders_linked_providers(pool: PgPool) {
     // A session from an IdP login, which counts with and without OIDC.
     let ttl = time::Duration::hours(1);
     let idp = users::IdpSession {
+        issued_at: time::OffsetDateTime::now_utc(),
         issuer: STAFF_ISSUER,
         sid: None,
         subject: "sub-admin",

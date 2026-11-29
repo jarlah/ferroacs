@@ -159,6 +159,20 @@ impl Idp {
         self.key.sign(&overlay(defaults, claims))
     }
 
+    /// A back-channel logout token for the UI client, with `claims` over the defaults.
+    pub fn logout_token(&self, claims: &Value) -> String {
+        let jti = {
+            let mut s = self.state();
+            s.issued += 1;
+            format!("logout-{}", s.issued)
+        };
+        let defaults = json!({
+            "iss": self.base, "aud": "ferroacs-ui", "iat": now(), "exp": now() + 120,
+            "jti": jti, "events": {"http://schemas.openid.net/event/backchannel-logout": {}},
+        });
+        self.key.sign(&overlay(defaults, claims))
+    }
+
     /// What the IdP does once the person has signed in: takes the authorization request and
     /// returns a code. The tokens it is good for hold `claims` over the defaults.
     pub fn authorize(&self, request: &Url, claims: &Value) -> String {

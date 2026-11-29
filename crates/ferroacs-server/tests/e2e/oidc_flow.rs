@@ -15,7 +15,7 @@ use sqlx::PgPool;
 // ---- the login flow ------------------------------------------------------------------------
 
 /// Starts a login and returns the authorization request the IdP receives.
-async fn start_login(browser: &mut Browser, provider: &str) -> Url {
+pub(crate) async fn start_login(browser: &mut Browser, provider: &str) -> Url {
     let r = browser
         .get(&format!("/auth/oidc/{provider}/login?return_to=/devices"))
         .await;
@@ -24,7 +24,12 @@ async fn start_login(browser: &mut Browser, provider: &str) -> Url {
 }
 
 /// A whole login at `idp`; returns where the callback sends the browser.
-async fn sign_in(browser: &mut Browser, idp: &Idp, provider: &str, claims: Value) -> String {
+pub(crate) async fn sign_in(
+    browser: &mut Browser,
+    idp: &Idp,
+    provider: &str,
+    claims: Value,
+) -> String {
     let request = start_login(browser, provider).await;
     let code = idp.authorize(&request, &claims);
     let r = browser.get(&callback(&request, &code, &idp.base)).await;
@@ -33,7 +38,7 @@ async fn sign_in(browser: &mut Browser, idp: &Idp, provider: &str, claims: Value
 }
 
 /// The callback URL the IdP redirects to after `request`.
-fn callback(request: &Url, code: &str, iss: &str) -> String {
+pub(crate) fn callback(request: &Url, code: &str, iss: &str) -> String {
     let mut url = Url::parse(&param(request, "redirect_uri")).unwrap();
     url.query_pairs_mut()
         .append_pair("code", code)
@@ -44,14 +49,14 @@ fn callback(request: &Url, code: &str, iss: &str) -> String {
 
 // ---- setup --------------------------------------------------------------------------------
 
-fn provider_toml(id: &str, issuer: &str, extra: &str) -> String {
+pub(crate) fn provider_toml(id: &str, issuer: &str, extra: &str) -> String {
     format!(
         "[providers.{id}]\ndisplay_name = \"{id} login\"\nissuer = \"{issuer}\"\n{extra}\n\
          [providers.{id}.ui]\nclient_id = \"ferroacs-ui\"\nalgorithms = [\"ES256\"]\n"
     )
 }
 
-fn config_from(toml: &str) -> Config {
+pub(crate) fn config_from(toml: &str) -> Config {
     let mut c = common::config();
     let mut oidc: ferroacs_server::oidc::OidcConfig = toml::from_str(toml).unwrap();
     oidc.validate().unwrap();
@@ -71,14 +76,19 @@ fn staff(idp: &Idp, extra: &str) -> Config {
     config_from(&provider_toml("staff", &idp.base, extra))
 }
 
-fn identity(idp: &Idp, subject: &str) -> OidcIdentity {
+pub(crate) fn identity(idp: &Idp, subject: &str) -> OidcIdentity {
     OidcIdentity {
         issuer: idp.base.clone(),
         subject: subject.parse().unwrap(),
     }
 }
 
-async fn add_user(pool: &PgPool, name: &str, role: Role, identity: Option<&OidcIdentity>) {
+pub(crate) async fn add_user(
+    pool: &PgPool,
+    name: &str,
+    role: Role,
+    identity: Option<&OidcIdentity>,
+) {
     users::insert(
         pool,
         users::NewUser {
@@ -101,7 +111,7 @@ async fn user(pool: &PgPool, name: &str) -> Option<(User, Option<OidcIdentity>)>
         .find(|(u, _)| u.username.as_str() == name)
 }
 
-async fn count(pool: &PgPool, table: &str) -> i64 {
+pub(crate) async fn count(pool: &PgPool, table: &str) -> i64 {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
         .fetch_one(pool)
         .await

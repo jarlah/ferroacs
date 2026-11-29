@@ -56,7 +56,8 @@ pub fn router(state: AppState) -> Router {
         .layer(axum::extract::DefaultBodyLimit::max(limit));
     // Outside the layers above: they only cover routes added before them.
     let r = if state.oidc.is_some() {
-        r.merge(oidc::login::routes().layer(axum::middleware::from_fn(metrics::track)))
+        let oidc = oidc::login::routes().merge(oidc::backchannel::routes());
+        r.merge(oidc.layer(axum::middleware::from_fn(metrics::track)))
     } else {
         r
     };

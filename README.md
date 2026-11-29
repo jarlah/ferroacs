@@ -184,7 +184,7 @@ from = "acs@example.com"
 | `GET /files/{id}/{name}` | Firmware & vendor config downloads |
 | `PUT`/`POST /uploads/{id}/{token}` | Upload sink for CWMP `Upload` RPCs |
 | `/api/v1/…` | REST API (Bearer API token, OIDC access token, or UI cookie); `POST /api/v1/login/token` trades a password for a token |
-| `/auth/oidc/{id}/…` | Sign-in through an OpenID Connect provider (with `[oidc]`) |
+| `/auth/oidc/{id}/…` | Sign-in through an OpenID Connect provider, and its back-channel logout (with `[oidc]`) |
 | `GET /healthz`, `/readyz` | Liveness & database readiness probes |
 | `GET /metrics` | Prometheus metrics (optional `metrics_token` bearer auth) |
 | `UDP 3478` | STUN server (TR-111) |
@@ -214,6 +214,8 @@ issuer = "https://idp.example.com/realms/ferroacs"
 
 [oidc.providers.staff.ui]                # client secret: FERROACS_OIDC_STAFF_CLIENT_SECRET
 client_id = "ferroacs-ui"                # redirect URI: <public_url>/auth/oidc/staff/callback
+                                         # back-channel logout URL, if the provider has one:
+                                         #   <public_url>/auth/oidc/staff/backchannel-logout
 
 [oidc.providers.staff.cli]               # for `ferroacs login`: a public client
 client_id = "ferroacs-cli"               # redirect URI: http://127.0.0.1 (any port), device grant on

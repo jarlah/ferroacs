@@ -16,6 +16,7 @@ mod identity;
 mod jobs;
 mod oidc;
 mod oidc_api;
+mod oidc_backchannel;
 mod oidc_flow;
 mod ops;
 mod syslog;
