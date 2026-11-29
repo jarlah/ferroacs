@@ -52,6 +52,7 @@
           cargo-leptos
           sqlx-cli
           cargo-nextest
+          cargo-llvm-cov
           cargo-deny
           just
           postgres

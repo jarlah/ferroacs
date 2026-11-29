@@ -77,9 +77,13 @@ check: db-up
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p ferroacs-ui --lib --target wasm32-unknown-unknown --no-default-features --features hydrate -- -D warnings
-    cargo nextest run --workspace --no-fail-fast
+    ./scripts/coverage.sh
     cargo sqlx prepare --workspace --check -- --all-targets
     cargo deny check
+
+# Tests with coverage, failing below the required percentage (`just coverage --html` for a report)
+coverage *flags: db-up
+    ./scripts/coverage.sh {{flags}}
 
 # Regenerate sqlx offline metadata (.sqlx/)
 prepare: db-up

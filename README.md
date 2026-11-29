@@ -205,13 +205,13 @@ aggregates; ferroacs also runs cleanly on Apache-licensed TimescaleDB
 ## Development
 
 All tools are pinned in [`flake.nix`](flake.nix) (Rust, `cargo-leptos`, `sqlx-cli`, `cargo-nextest`,
-`cargo-deny`, PostgreSQL 17 + TimescaleDB, `mosquitto`, `protoc`, `SimulaTR69`, `obuspa`):
+`cargo-llvm-cov`, `cargo-deny`, PostgreSQL 17 + TimescaleDB, `mosquitto`, `protoc`, `SimulaTR69`, `obuspa`):
 
 ```bash
 nix develop        # or: direnv allow
 just run           # build + run server and UI on http://127.0.0.1:8081 (admin / admin-dev)
 just seed 50       # seed 50 simulated TR-069 devices
-just check         # fmt, native + wasm32 clippy -D warnings, nextest, sqlx check, cargo deny
+just check         # fmt, native + wasm32 clippy -D warnings, tests + coverage, sqlx check, cargo deny
 just interop       # live interop suite: SimulaTR69 (CWMP) + BBF OB-USP-Agent (USP WS & MQTT 5)
 just loadtest      # 1M-device sustained + 10× burst benchmark
 ```
