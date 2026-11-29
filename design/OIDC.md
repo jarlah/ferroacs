@@ -215,7 +215,8 @@ CREATE TABLE oidc_seen_jti (
 
 Nothing sweeps `ui_sessions` today; expired rows only stop matching. The maintenance worker
 (`maintenance::run_once`, under its lease) gains a step that deletes expired rows from
-`ui_sessions`, `oidc_login_states` and `oidc_seen_jti`. This fixes the existing `ui_sessions`
+`ui_sessions`, `oidc_login_states` and `oidc_seen_jti` (and, from phase 4,
+`oidc_ended_sessions`). This fixes the existing `ui_sessions`
 leak too.
 
 `password_hash` becoming nullable means `users::by_username` returns `Option<String>` for the
@@ -382,7 +383,7 @@ full-page redirects):
 | Route | Behaviour |
 |---|---|
 | `GET /auth/oidc/{id}/login?return_to=/devices` | Unknown/unavailable provider → `/login?error=provider_unavailable`. Create `state`, `nonce`, PKCE S256 verifier and a random browser binding; store hashes and `provider_id` in `oidc_login_states` (10 min TTL); set short-lived `ferroacs_oidc` cookie (HttpOnly, SameSite=Lax, Path=/auth/oidc, `Secure` when `secure_cookies()`) with the binding; 302 to `authorization_endpoint`. |
-| `GET /auth/oidc/{id}/callback?code&state[&iss]` | Require matching `state` **and** browser binding (prevents login CSRF), `provider_id = {id}`, and `iss` per RFC 9207 (§2.1), delete the row (single use), exchange the code at **this provider's** token endpoint (client secret + verifier), validate the ID token (sig with an `alg` in `ui.algorithms`, `iss`, `aud`=ui client, `exp`, `nonce`, `azp`), resolve the user (§3), create the `ui_sessions` row with issuer/`sid`/`sub`/`id_token`, set the `ferroacs_ui` cookie (attributes as today, `Max-Age` = `session_hours`), 302 to `return_to` (relative paths only — no open redirect). |
+| `GET /auth/oidc/{id}/callback?code&state[&iss]` | Require matching `state` **and** browser binding (prevents login CSRF), `provider_id = {id}`, and `iss` per RFC 9207 (§2.1), delete the row (single use), exchange the code at **this provider's** token endpoint (client secret + verifier), validate the ID token (sig with an `alg` in `ui.algorithms`, `iss`, `aud`=ui client, `exp`, `nonce`, `azp`), resolve the user (§3), create the `ui_sessions` row with issuer/`sid`/`sub`/`id_token` (unless a back-channel logout ended that session meanwhile, §6), set the `ferroacs_ui` cookie (attributes as today, `Max-Age` = `session_hours`), 302 to `return_to` (relative paths only — no open redirect). |
 | `POST /auth/oidc/{id}/backchannel-logout` | See §6. |
 
 Leptos changes:
@@ -534,13 +535,34 @@ IdP access-token lifetimes short (5–15 min).
 ### Back-channel logout
 
 `POST /auth/oidc/{id}/backchannel-logout` (form field `logout_token`), per OpenID Connect
-Back-Channel Logout 1.0:
-- Validate with provider `{id}`'s keys: signature, `iss` = its issuer, `aud` = its UI client id, `iat` (≤ 5 min old), `events` contains
-  `http://schemas.openid.net/event/backchannel-logout`, `nonce` absent, `sid` or `sub` present,
-  `(iss, jti)` not seen (insert into `oidc_seen_jti`).
+Back-Channel Logout 1.0 (errata set 1). It exists for providers with a `ui` table:
+- Validate with provider `{id}`'s keys: signature with an `alg` in `ui.algorithms`, `iss` = its
+  issuer, `aud` contains its UI client id, `exp` (required) not passed, `iat` at most 5 min old
+  (60 s leeway on both), `events` holds an object under
+  `http://schemas.openid.net/event/backchannel-logout`, `nonce` absent, `sid` and/or `sub`
+  present as non-empty strings, `jti` present (at most 512 bytes). The `logout+jwt` type is
+  recommended by the specification but not required: many providers do not send it.
 - Delete `ui_sessions` where `oidc_issuer` = the provider's issuer and `oidc_sid = sid` (or
   `oidc_subject = sub` when only `sub` is sent). Sessions from other providers are never touched.
-- Return `200` with `Cache-Control: no-store`; `400` for an invalid token.
+- Remember `(iss, jti)` in `oidc_seen_jti` for as long as the token would be accepted, and refuse
+  it a second time. It is stored in the same transaction as the deletion, so a logout that failed
+  can be sent again, and a refused token uses nothing up.
+- Return `200` with `Cache-Control: no-store`, also when no session was left to end. Every failure
+  (an invalid or replayed token, a malformed request, keys that cannot be fetched, a database
+  error) is `400` with `{"error": "invalid_request"}`, as the specification asks; the log says why.
+  An unknown provider or one without a `ui` table is `404`.
+
+**A login being completed** when the logout arrives must not create the session afterwards. The
+logout therefore also records what it ended in `oidc_ended_sessions` (migration
+`0010_oidc_ended_sessions.sql`; `sid` or `sub` hashed, with the logout token's `iat`) for 15
+minutes, and the callback refuses to store a session that matches (`error=login_failed`):
+- an ended `sid` stays ended, whatever the ID token's `iat`;
+- after a logout of a `sub`, ID tokens issued up to the logout token's `iat` are refused, the
+  same second included; one issued later is a new sign-in. Both times come from the provider's
+  clock.
+
+A logout and a session being stored take turns through a Postgres advisory lock per issuer (the
+logout holds it alone, logins share it), so neither can miss what the other has not committed.
 
 This only ends UI sessions. CLI access tokens stay valid until they expire, and refresh fails
 once the IdP session is gone.
@@ -593,7 +615,7 @@ Checked against Keycloak 26 while building phases 2 and 3; the automated tests n
   roles) for the CLI's `offline_access` scope.
 - Audience mapper on `ferroacs-cli` adding `ferroacs-api` to the access token `aud`.
 - The back-channel logout URL must be one Keycloak can reach: in containers, `localhost` is
-  Keycloak itself.
+  Keycloak itself. Checked against Keycloak 26 in phase 4: its logout token is accepted.
 - Group membership mapper → claim `groups`, "full group path" off, added to ID and access token.
 
 ### Microsoft Entra ID
@@ -715,7 +737,9 @@ in §8, not whether the providers send them.
 polling (`slow_down`, server errors, final errors, an expiring code) and logout at a provider
 without a revocation endpoint.
 
-Back-channel logout (phase 4) is tested with the in-process IdP sending the `logout_token`.
+Back-channel logout (`tests/e2e/oidc_backchannel.rs`, scenarios 6 and 16, logouts that overtake
+a login, and a logout racing a login) is tested with the in-process IdP sending the
+`logout_token`; mock-oauth2-server sends none.
 
 Scenarios, all headless with `reqwest` (cookie store on, redirects followed manually):
 1. **UI login:** `GET /auth/oidc/staff/login` → follow to the IdP → sign in as `alice` → follow
@@ -834,6 +858,7 @@ where access control depends on it.
 
 ### Phase 4: Back-channel logout
 - `POST /auth/oidc/{id}/backchannel-logout` with `jti` replay protection (§6).
+- Ended sessions are remembered, so a login in progress cannot create one afterwards (§6).
 - Unit tests: invalid and replayed `logout_token`.
 
 ### Phase 5: Scope map
@@ -869,6 +894,9 @@ All resolved during review (2026-11-29). No open questions remain.
 | REST password login, user provisioning without passwords (code review) | `POST /api/v1/login` gets `403` while OIDC is on. Users API/UI/CLI take `oidc: {provider, subject}` instead of a password (§3). |
 | JWT library or own verification (phase 1 review) | **`jsonwebtoken`** with the RustCrypto backend. Algorithm allowlists and claim checks stay in ferroacs; symmetric keys and RSA keys under 2048 bits are ignored (§6). |
 | External test IdP (phase 3 review) | **navikt's mock-oauth2-server** replaces Keycloak: one light container for several issuers. It has no device grant and checks neither client secrets nor redirect URIs; the in-process IdP covers those, and `ferroacs login` is tested only there (§10). |
+| A logout during a login (phase 4 review) | Ended sessions are **remembered** for 15 minutes and refused at the callback, serialised with logouts by an advisory lock (§6). |
+| `exp` and `jti` in logout tokens (phase 4) | **Required**, as the final specification asks. A provider that leaves them out cannot use back-channel logout (§6). |
+| Status of a failed back-channel logout (phase 4) | **`400`** for every failure, also server-side ones, as the specification asks (§6). |
 | API tokens from a sign-in (phase 3 review) | **Refused** (`403`) for IdP access tokens and, changing phase 2, for UI sessions: a token would outlive either by far. Capping its expiry would only give one that dies within hours or minutes. Scripts get tokens from `ferroacs-server token create` (§5). |
 | `typ: application/at+jwt` (phase 1 review) | **Accepted**, as RFC 9068 §4 requires (§6). |
 | Signature algorithms for ID tokens (phase 1 review) | **`ui.algorithms`**, default `RS256` and `ES256`, built in phase 2 (§2, §4). |

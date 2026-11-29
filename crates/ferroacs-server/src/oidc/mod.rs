@@ -2,8 +2,10 @@
 //!
 //! ferroacs never issues identities: operators point it at their own IdPs. This module holds
 //! the provider configuration, the per-provider discovery/JWKS cache, token validation, UI
-//! login, bearer access tokens and the matching of IdP identities to users.
+//! login, back-channel logout, bearer access tokens and the matching of IdP identities to
+//! users.
 
+pub mod backchannel;
 pub mod cache;
 pub mod config;
 pub mod id_token;

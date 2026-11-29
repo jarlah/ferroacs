@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ui_sessions\n         WHERE oidc_issuer = $1 AND (oidc_sid = $2 OR oidc_subject = $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2d1c5c0376dc2ef8e323c3062af62aff453d9a7858b8192971212bc701f98bfc"
+}

@@ -8,7 +8,9 @@ use time::OffsetDateTime;
 
 use super::config::ProviderConfig;
 use super::jws::{self, Alg};
-use super::token::{Provider, Rejection, TokenError, audiences, check_validity_period};
+use super::token::{
+    Provider, Rejection, TokenError, audiences, check_validity_period, numeric_date,
+};
 
 /// An ID token that passed every check of the provider the login was started with.
 #[derive(Debug, Clone)]
@@ -19,6 +21,8 @@ pub struct VerifiedIdToken {
     pub sub: String,
     /// The IdP session id.
     pub sid: Option<String>,
+    /// `iat`.
+    pub issued_at: OffsetDateTime,
     pub claims: Map<String, Value>,
 }
 
@@ -73,9 +77,7 @@ fn check_id_claims(
         _ => return Err(Rejection::AuthorizedParty),
     }
     check_validity_period(&claims, now)?;
-    if !claims.get("iat").is_some_and(Value::is_number) {
-        return Err(Rejection::IssuedAt);
-    }
+    let issued_at = numeric_date(&claims, "iat").ok_or(Rejection::IssuedAt)?;
     if text("nonce").is_none_or(|n| sha256_hex(n) != nonce_hash) {
         return Err(Rejection::Nonce);
     }
@@ -90,6 +92,7 @@ fn check_id_claims(
         },
         sub,
         sid: text("sid").map(str::to_owned),
+        issued_at,
         claims,
     })
 }

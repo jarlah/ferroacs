@@ -11,6 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ferroacs_model::api::LoginFailure;
 use ferroacs_model::ids::ProviderId;
+use ferroacs_storage::StorageError;
 use ferroacs_storage::oidc as storage;
 use ferroacs_storage::users::{self, IdpSession, User};
 use reqwest::Url;
@@ -103,7 +104,10 @@ fn failed(failure: LoginFailure) -> Response {
 }
 
 /// The provider `id` names, if it is offered for UI login.
-fn ui_provider<'a>(providers: &'a Providers, id: &str) -> Option<(&'a Provider, &'a UiClient)> {
+pub(super) fn ui_provider<'a>(
+    providers: &'a Providers,
+    id: &str,
+) -> Option<(&'a Provider, &'a UiClient)> {
     let id: ProviderId = id.parse().ok()?;
     let provider = providers.get(&id)?;
     Some((provider, provider.config.ui.as_ref()?))
@@ -301,10 +305,18 @@ async fn complete(
             sid: verified.sid.as_deref(),
             subject: &verified.sub,
             id_token: &id_token,
+            issued_at: verified.issued_at,
         },
     )
     .await
-    .map_err(internal)?;
+    .map_err(|e| match e {
+        // Signed out at the IdP, or unlinked, while the login was being completed.
+        e @ StorageError::Revoked => {
+            tracing::warn!(provider = %provider.id, user = %user.username, error = %e, "no session: access ended while signing in");
+            LoginFailure::LoginFailed
+        }
+        e => internal(e),
+    })?;
     let secure = state.config.secure_cookies();
     Ok(Completed {
         user,

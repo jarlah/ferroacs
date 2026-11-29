@@ -2,10 +2,11 @@
 //! (design/OIDC.md §3, §4).
 
 use ferroacs_model::ids::{ProviderId, UserId, Username};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
+use time::OffsetDateTime;
 
 use crate::error::{StorageError, StorageResult, parse};
-use crate::users::{OidcIdentity, Role, User, sha256_hex};
+use crate::users::{IdpSession, OidcIdentity, Role, User, sha256_hex};
 
 /// What a login that was sent to the IdP has to come back with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +72,132 @@ pub async fn take_login_state(
     )
     .fetch_optional(pool)
     .await?)
+}
+
+/// The UI sessions a back-channel logout ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogoutTarget<'a> {
+    /// Those of one IdP session (`sid`).
+    Session(&'a str),
+    /// All those of one IdP user (`sub`).
+    Subject(&'a str),
+}
+
+/// A verified logout token.
+#[derive(Debug, Clone, Copy)]
+pub struct Logout<'a> {
+    pub issuer: &'a str,
+    pub jti: &'a str,
+    /// Until when the `jti` is remembered.
+    pub remember_jti_until: OffsetDateTime,
+    /// The token's `iat`: when the provider ended the sessions.
+    pub issued_at: OffsetDateTime,
+    pub target: LogoutTarget<'a>,
+}
+
+/// How long an ended session is remembered. Far longer than a login takes between the
+/// provider issuing its ID token and the session being stored.
+const REMEMBER_ENDED_MINUTES: i32 = 15;
+
+/// Makes logouts and new IdP sessions of one issuer take turns until the transaction ends: a
+/// logout holds the lock alone, logins share it. Without it each could miss what the other
+/// has not committed yet.
+async fn lock_logouts(tx: &mut PgConnection, issuer: &str, alone: bool) -> StorageResult<()> {
+    // The first key keeps these apart from other advisory locks.
+    if alone {
+        sqlx::query!(
+            r#"SELECT pg_advisory_xact_lock(747100002, hashtext($1))::text AS "locked""#,
+            issuer,
+        )
+        .fetch_one(tx)
+        .await?;
+    } else {
+        sqlx::query!(
+            r#"SELECT pg_advisory_xact_lock_shared(747100002, hashtext($1))::text AS "locked""#,
+            issuer,
+        )
+        .fetch_one(tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Ends the sessions the logout names among those from its issuer, unless its token was used
+/// before. Returns how many ended, `None` for a replay.
+///
+/// What it ended is remembered, so that a login being completed cannot create such a session
+/// afterwards (see [`refuse_ended`]). All of this happens or none of it: a token whose logout
+/// failed can be sent again.
+pub async fn backchannel_logout(pool: &PgPool, logout: Logout<'_>) -> StorageResult<Option<u64>> {
+    let mut tx = pool.begin().await?;
+    lock_logouts(&mut tx, logout.issuer, true).await?;
+    let new = sqlx::query!(
+        "INSERT INTO oidc_seen_jti (issuer, jti, expires_at) VALUES ($1, $2, $3)
+         ON CONFLICT DO NOTHING",
+        logout.issuer,
+        logout.jti,
+        logout.remember_jti_until,
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if new == 0 {
+        return Ok(None);
+    }
+    let (sid, subject) = match logout.target {
+        LogoutTarget::Session(sid) => (Some(sid), None),
+        LogoutTarget::Subject(subject) => (None, Some(subject)),
+    };
+    sqlx::query!(
+        "INSERT INTO oidc_ended_sessions (issuer, sid_hash, subject_hash, ended_at, expires_at)
+         VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5))",
+        logout.issuer,
+        sid.map(sha256_hex),
+        subject.map(sha256_hex),
+        logout.issued_at,
+        REMEMBER_ENDED_MINUTES,
+    )
+    .execute(&mut *tx)
+    .await?;
+    // A NULL parameter matches nothing.
+    let ended = sqlx::query!(
+        "DELETE FROM ui_sessions
+         WHERE oidc_issuer = $1 AND (oidc_sid = $2 OR oidc_subject = $3)",
+        logout.issuer,
+        sid,
+        subject,
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(Some(ended))
+}
+
+/// Fails with [`StorageError::Revoked`] if a back-channel logout has ended this IdP session:
+/// its `sid`, or all of its subject's sessions at or after the ID token was issued. The
+/// caller's transaction then holds off further logouts until the session is stored.
+pub(crate) async fn refuse_ended(tx: &mut PgConnection, idp: &IdpSession<'_>) -> StorageResult<()> {
+    lock_logouts(tx, idp.issuer, false).await?;
+    // A statement of its own: it must see what was committed while waiting for the lock.
+    // An ID token issued after a logout of the subject is a new sign-in; an ended `sid`
+    // stays ended.
+    let ended = sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM oidc_ended_sessions
+             WHERE issuer = $1 AND expires_at > now()
+               AND (sid_hash = $2 OR (subject_hash = $3 AND ended_at >= $4))) AS "e!""#,
+        idp.issuer,
+        idp.sid.map(sha256_hex),
+        sha256_hex(idp.subject),
+        idp.issued_at,
+    )
+    .fetch_one(tx)
+    .await?;
+    if ended {
+        Err(StorageError::Revoked)
+    } else {
+        Ok(())
+    }
 }
 
 /// The user linked to `identity`.
