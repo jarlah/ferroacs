@@ -473,22 +473,77 @@ pub async fn delete_login_token(pool: &PgPool, token: &str) -> StorageResult<()>
 pub async fn tokens(pool: &PgPool, user: UserId) -> StorageResult<Vec<Token>> {
     Ok(sqlx::query_as!(
         Token,
-        r#"SELECT id, user_id AS "user_id: UserId", name, created_at, last_used_at, expires_at FROM api_tokens WHERE user_id = $1 ORDER BY id"#,
+        r#"SELECT id, user_id AS "user_id: UserId", name, password_login, created_at, last_used_at, expires_at
+           FROM api_tokens WHERE user_id = $1 ORDER BY id"#,
         user as UserId
     )
     .fetch_all(pool)
     .await?)
 }
 
+/// Deletes one API token of a user.
 pub async fn delete_token(pool: &PgPool, user: UserId, id: i64) -> StorageResult<()> {
-    sqlx::query!(
-        "DELETE FROM api_tokens WHERE id = $1 AND user_id = $2",
-        id,
+    let mut tx = lock_for_revoking(pool, user).await?;
+    if delete_tokens(&mut tx, user, Some(id)).await? == 0 {
+        return Err(StorageError::NotFound("token"));
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Deletes every API token of a user, the tokens of password logins included, and returns how
+/// many there were. UI sessions are left alone.
+pub async fn revoke_tokens(pool: &PgPool, user: UserId) -> StorageResult<u64> {
+    let mut tx = lock_for_revoking(pool, user).await?;
+    let revoked = delete_tokens(&mut tx, user, None).await?;
+    tx.commit().await?;
+    Ok(revoked)
+}
+
+/// Ends every UI session and deletes every API token of a user, in one step: neither can be
+/// used to make a new one of the other meanwhile. The user can still sign in again.
+pub async fn revoke_access(pool: &PgPool, user: UserId) -> StorageResult<Revoked> {
+    let mut tx = lock_for_revoking(pool, user).await?;
+    let revoked = Revoked {
+        sessions: delete_sessions(&mut tx, user, None).await?,
+        api_tokens: delete_tokens(&mut tx, user, None).await?,
+    };
+    tx.commit().await?;
+    Ok(revoked)
+}
+
+/// A transaction in which to take credentials from a user. The row lock makes a request that
+/// one of them authorises take its turn: it gets its new credential before the others are
+/// deleted, or not at all (see `lock_authority`).
+async fn lock_for_revoking(
+    pool: &PgPool,
+    user: UserId,
+) -> StorageResult<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query_scalar!(
+        "SELECT id FROM users WHERE id = $1 FOR UPDATE",
         user as UserId
     )
-    .execute(pool)
-    .await?;
-    Ok(())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(StorageError::NotFound("user"))?;
+    Ok(tx)
+}
+
+/// Deletes the user's API tokens, or only the one named.
+async fn delete_tokens(
+    tx: &mut PgConnection,
+    user: UserId,
+    only: Option<i64>,
+) -> StorageResult<u64> {
+    Ok(sqlx::query!(
+        "DELETE FROM api_tokens WHERE user_id = $1 AND ($2::bigint IS NULL OR id = $2)",
+        user as UserId,
+        only
+    )
+    .execute(tx)
+    .await?
+    .rows_affected())
 }
 
 /// What a UI session remembers about the IdP login that created it.
@@ -561,22 +616,87 @@ async fn insert_session(
     Ok(())
 }
 
-/// The user of an unexpired UI session. With `idp_only` (OIDC is on), a session that did not
-/// come from an IdP login does not count: one made with a password must not outlive the
-/// switch to OIDC.
+/// The user of an unexpired UI session (and records its use). With `idp_only` (OIDC is on), a
+/// session that did not come from an IdP login does not count: one made with a password must
+/// not outlive the switch to OIDC.
 pub async fn user_for_session(
     pool: &PgPool,
     secret: &str,
     idp_only: bool,
 ) -> StorageResult<Option<UserId>> {
-    Ok(sqlx::query_scalar!(
-        r#"SELECT user_id AS "u: UserId" FROM ui_sessions
+    let id_hash = sha256_hex(secret);
+    let Some(session) = sqlx::query!(
+        r#"SELECT user_id AS "u: UserId",
+                  (last_seen_at > now() - interval '5 minutes') IS NOT TRUE AS "unrecorded!"
+           FROM ui_sessions
            WHERE id_hash = $1 AND expires_at > now() AND (oidc_issuer IS NOT NULL OR NOT $2)"#,
-        sha256_hex(secret),
+        id_hash,
         idp_only
     )
     .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(None);
+    };
+    // Not on every request: a page makes many, and each write costs.
+    if session.unrecorded {
+        sqlx::query!(
+            "UPDATE ui_sessions SET last_seen_at = now() WHERE id_hash = $1",
+            id_hash
+        )
+        .execute(pool)
+        .await?;
+    }
+    Ok(Some(session.u))
+}
+
+pub use ferroacs_model::api::UiSession;
+
+/// The unexpired UI sessions of a user, newest first.
+pub async fn sessions(pool: &PgPool, user: UserId) -> StorageResult<Vec<UiSession>> {
+    Ok(sqlx::query_as!(
+        UiSession,
+        "SELECT id_hash, created_at, last_seen_at, expires_at, oidc_sid FROM ui_sessions
+         WHERE user_id = $1 AND expires_at > now() ORDER BY created_at DESC, id_hash",
+        user as UserId
+    )
+    .fetch_all(pool)
     .await?)
+}
+
+/// Ends one UI session of a user.
+pub async fn revoke_session(pool: &PgPool, user: UserId, id_hash: &str) -> StorageResult<()> {
+    let mut tx = lock_for_revoking(pool, user).await?;
+    if delete_sessions(&mut tx, user, Some(id_hash)).await? == 0 {
+        return Err(StorageError::NotFound("session"));
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Ends every UI session of a user and returns how many there were. API tokens are left alone.
+pub async fn revoke_sessions(pool: &PgPool, user: UserId) -> StorageResult<u64> {
+    let mut tx = lock_for_revoking(pool, user).await?;
+    let revoked = delete_sessions(&mut tx, user, None).await?;
+    tx.commit().await?;
+    Ok(revoked)
+}
+
+/// Deletes the user's unexpired sessions, or only the one named.
+async fn delete_sessions(
+    tx: &mut PgConnection,
+    user: UserId,
+    only: Option<&str>,
+) -> StorageResult<u64> {
+    Ok(sqlx::query!(
+        "DELETE FROM ui_sessions
+         WHERE user_id = $1 AND expires_at > now() AND ($2::text IS NULL OR id_hash = $2)",
+        user as UserId,
+        only
+    )
+    .execute(tx)
+    .await?
+    .rows_affected())
 }
 
 /// The IdP session behind a UI session that was ended.

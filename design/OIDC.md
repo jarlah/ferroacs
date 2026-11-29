@@ -301,6 +301,8 @@ ferroacs-server user set-role --username alice --role admin
 ferroacs-server user set-subject --username alice [--provider staff] --oidc-subject …   # link/relink
 ferroacs-server user list
 ferroacs-server user sessions --username alice [--revoke-all]
+ferroacs-server user tokens --username alice [--revoke-all]
+ferroacs-server user revoke-access --username alice            # sessions and tokens at once
 ferroacs-server token create --username alice --name recovery --expires 1d
 ```
 
@@ -495,7 +497,7 @@ When `[oidc]` is configured:
   effect, **delete** the user in ferroacs. Only deleting cascades to `api_tokens`,
   `ui_sessions` and `permissions`. Demoting does not revoke anything, and with `role_map` set a
   demotion is overwritten at the next login or bearer request (§3). To keep the user row,
-  revoke their sessions (§6) and tokens and remove them from the IdP groups instead.
+  revoke their access (§6, "Revoking access") and remove them from the IdP groups instead.
 
 ## 6. API bearer tokens
 
@@ -580,9 +582,31 @@ UI sessions:
 - `DELETE /api/v1/users/{id}/sessions/{id_hash}` and `DELETE /api/v1/users/{id}/sessions`.
   A user may also list and end their own sessions via `GET`/`DELETE /api/v1/sessions[/{id_hash}]`.
   `id_hash` is the stored SHA-256 of the cookie secret, so it cannot be used to log in.
+- Only unexpired sessions are listed and counted. Ending one that is not the user's, or is
+  gone, is `404`; ending all answers `{"ok": true, "revoked": <n>}`. Ending sessions leaves API
+  tokens alone, and takes its turn behind a request that a session is authorising (the user row
+  lock, §3), so nothing is issued on a session after it has ended.
+- "Last seen" is the latest request made with the session cookie, written at most every five
+  minutes.
 - The UI user page gets a Sessions table with **Revoke** / **Revoke all**. The server CLI has
-  `user sessions --revoke-all` for when the UI itself is unreachable.
+  `user sessions` to list them and `--revoke-all` for when the UI itself is unreachable.
 - This works with or without OIDC (local-password sessions too).
+
+### Revoking access
+
+Admins can take away what a user already holds, without deleting them:
+- `GET /api/v1/users/{id}/tokens` (no secrets), `DELETE /api/v1/users/{id}/tokens/{token_id}`
+  and `DELETE /api/v1/users/{id}/tokens`, which includes the tokens of password logins. A user
+  deletes their own with `DELETE /api/v1/tokens/{token_id}` as before. Either way a token that
+  is not that user's, or is gone, is `404`.
+- `POST /api/v1/users/{id}/revoke-access` ends every UI session and deletes every API token in
+  one transaction. Done one after the other, a session or token not yet removed could issue a
+  new token in between.
+- The UI user page has an API tokens table and **Revoke all access**. The server CLI has
+  `user tokens [--revoke-all]` and `user revoke-access`.
+- None of this stops a new sign-in: for that, change the password, or remove the user at the
+  IdP or delete them here. IdP access tokens are not stored by ferroacs, cannot be revoked and
+  work until they expire.
 
 ## 7. Security checklist
 

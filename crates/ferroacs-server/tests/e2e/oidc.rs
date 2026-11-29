@@ -474,6 +474,44 @@ async fn logs_out_at_the_provider_too(pool: PgPool) {
     assert_eq!(browser.whoami().await, None);
 }
 
+/// Scenario 11.
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn lists_and_ends_sessions(pool: PgPool) {
+    let Some(mock) = Mock::connect() else {
+        return;
+    };
+    let server = mock.serve(&pool, &[(STAFF, &jit())]).await;
+    let mut admin = Browser::new(&server.base);
+    let mut other = Browser::new(&server.base);
+    let mut third = Browser::new(&server.base);
+    for browser in [&mut admin, &mut other, &mut third] {
+        sign_in(browser, "staff", &alice()).await;
+    }
+    let id = user(&pool, "alice").await.unwrap().0.id;
+
+    let path = format!("/users/{id}/sessions");
+    let (status, sessions) = api(&mut admin, Method::GET, &path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{sessions}");
+    assert_eq!(sessions.as_array().unwrap().len(), 3);
+    let hash = users::sha256_hex(&other.cookie("ferroacs_ui").unwrap());
+    let one = format!("{path}/{hash}");
+    let (status, body) = api(&mut admin, Method::DELETE, &one, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(other.whoami().await, None);
+    assert!(third.whoami().await.is_some());
+
+    let command = AdminCommand::User(UserCommand::Sessions {
+        username: Username::try_from("alice").unwrap(),
+        revoke_all: true,
+    });
+    let output = ferroacs_server::admin::run(&server.state.config, &pool, command)
+        .await
+        .unwrap();
+    assert_eq!(output, "revoked 2 sessions of alice");
+    assert_eq!(admin.whoami().await, None);
+    assert_eq!(third.whoami().await, None);
+}
+
 /// Scenario 10.
 #[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
 async fn maps_groups_to_scopes(pool: PgPool) {

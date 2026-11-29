@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM api_tokens WHERE id = $1 AND user_id = $2",
+  "query": "DELETE FROM api_tokens WHERE user_id = $1 AND ($2::bigint IS NULL OR id = $2)",
   "describe": {
     "columns": [],
     "parameters": {
@@ -11,5 +11,5 @@
     },
     "nullable": []
   },
-  "hash": "63762ee4bb53d9b35b05ba165bc6c2deea40137272bb2270f2064bb38220dd26"
+  "hash": "e0cdbc1911e19066ed42a42b2a92022d14e91041c107e91578ac4e4c3688a554"
 }

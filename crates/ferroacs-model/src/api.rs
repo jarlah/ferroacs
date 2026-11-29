@@ -558,9 +558,27 @@ pub struct Token {
     pub id: i64,
     pub user_id: UserId,
     pub name: String,
+    /// Made by signing in with a password, not as a personal API token.
+    pub password_login: bool,
     pub created_at: OffsetDateTime,
     pub last_used_at: Option<OffsetDateTime>,
     pub expires_at: Option<OffsetDateTime>,
+}
+
+/// A signed-in UI session, as admins and its user see it. It holds no secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiSession {
+    /// Hash of the session cookie: it names the session, and cannot be used to sign in.
+    pub id_hash: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    /// The latest request made with it, recorded at most every five minutes.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_seen_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
+    /// The identity provider's id of the session it came from, if the provider gave one.
+    pub oidc_sid: Option<String>,
 }
 
 /// An authenticated caller and what they may touch. One implementation for the REST API and
