@@ -72,6 +72,8 @@ img, video { max-width: 100%; display: block; }
 img { height: auto; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
+/* Links inside running text must not be told apart by colour alone. */
+.sec-head p a, .footer-grid > div:not(.footer-links) a { text-decoration: underline; }
 code, pre {
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
