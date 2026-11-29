@@ -314,12 +314,12 @@
           <p>Click any screenshot to inspect full resolution. Ships embedded inside <code>ferroacs-server</code>.</p>
         </div>
 
-        <div class="gallery-controls" role="tablist" aria-label="Filter screenshots">
-          <button class="tab-btn active" type="button" data-filter="all">All views</button>
-          <button class="tab-btn" type="button" data-filter="fleet">Dashboard &amp; Fleet</button>
-          <button class="tab-btn" type="button" data-filter="commands">Devices &amp; Commands</button>
-          <button class="tab-btn" type="button" data-filter="jobs">Jobs &amp; Rules</button>
-          <button class="tab-btn" type="button" data-filter="ops">Reports &amp; Ops</button>
+        <div class="gallery-controls" role="group" aria-label="Filter screenshots">
+          <button class="tab-btn active" type="button" data-filter="all" aria-pressed="true">All views</button>
+          <button class="tab-btn" type="button" data-filter="fleet" aria-pressed="false">Dashboard &amp; Fleet</button>
+          <button class="tab-btn" type="button" data-filter="commands" aria-pressed="false">Devices &amp; Commands</button>
+          <button class="tab-btn" type="button" data-filter="jobs" aria-pressed="false">Jobs &amp; Rules</button>
+          <button class="tab-btn" type="button" data-filter="ops" aria-pressed="false">Reports &amp; Ops</button>
         </div>
 
         <div class="gallery-grid">
@@ -544,10 +544,10 @@
             </div>
           </div>
 
-          <div class="code-tabs" role="tablist">
-            <button class="tab-btn active" type="button" data-code-tab="docker">Docker Compose (Fastest)</button>
-            <button class="tab-btn" type="button" data-code-tab="release">Release Binary</button>
-            <button class="tab-btn" type="button" data-code-tab="cli">CLI &amp; Simulator</button>
+          <div class="code-tabs" role="group" aria-label="Quick start method">
+            <button class="tab-btn active" type="button" data-code-tab="docker" aria-pressed="true">Docker Compose (Fastest)</button>
+            <button class="tab-btn" type="button" data-code-tab="release" aria-pressed="false">Release Binary</button>
+            <button class="tab-btn" type="button" data-code-tab="cli" aria-pressed="false">CLI &amp; Simulator</button>
           </div>
 
           <div class="code-panel active" data-code-panel="docker">

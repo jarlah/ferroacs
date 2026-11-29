@@ -32,13 +32,19 @@
     });
   }
 
-  // Gallery filter tabs
+  // Marks a toggle button as selected, both visually and for assistive technology.
+  const setPressed = (btn, on) => {
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", String(on));
+  };
+
+  // Gallery filter buttons
   const filterBtns = document.querySelectorAll("[data-filter]");
   const shotCards = document.querySelectorAll(".shot-card");
   filterBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
       const filter = btn.getAttribute("data-filter");
-      filterBtns.forEach((b) => b.classList.toggle("active", b === btn));
+      filterBtns.forEach((b) => setPressed(b, b === btn));
       shotCards.forEach((card) => {
         const cat = card.getAttribute("data-category");
         card.classList.toggle("hidden", filter !== "all" && cat !== filter);
@@ -74,7 +80,7 @@
   codeTabs.forEach((tab) => {
     tab.addEventListener("click", () => {
       const id = tab.getAttribute("data-code-tab");
-      codeTabs.forEach((t) => t.classList.toggle("active", t === tab));
+      codeTabs.forEach((t) => setPressed(t, t === tab));
       codePanels.forEach((p) => p.classList.toggle("active", p.getAttribute("data-code-panel") === id));
     });
   });
