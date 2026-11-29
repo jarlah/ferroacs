@@ -12,7 +12,7 @@ from its own database).
 
 | Topic | Decision |
 |---|---|
-| IdPs | One or more OIDC providers (`[[oidc.providers]]`, e.g. staff Entra + contractor Auth0), each discovered via `/.well-known/openid-configuration` and configured independently (clients, claims, role/scope maps). Identities are stored as (issuer, subject). Mix-up protection: per-provider redirect URIs, provider bound to the login state, RFC 9207 `iss` check. |
+| IdPs | One or more OIDC providers (`[oidc.providers.<id>]`, e.g. staff Entra + contractor Auth0), each discovered via `/.well-known/openid-configuration` and configured independently (clients, claims, role/scope maps). Identities are stored as (issuer, subject). Mix-up protection: per-provider redirect URIs, provider bound to the login state, RFC 9207 `iss` check. |
 | UI | Backend-for-frontend: confidential client, authorization code + PKCE, server-side. Browser only ever holds the existing `ferroacs_ui` session cookie. |
 | CLI | `ferroacs login [--provider <id>]`: loopback redirect + PKCE (RFC 8252), falls back to device authorization grant (RFC 8628). Public client. Tokens cached and refreshed locally. |
 | API | Accepts an IdP **access token** (JWT) as `Bearer`. It is routed to exactly one provider by its `iss` claim and validated against that provider's JWKS. Personal API tokens keep working, but new ones must expire within `api_token_max_days` (default 90). |
@@ -34,10 +34,10 @@ from its own database).
 session_hours      = 12                          # UI session lifetime, all providers
 api_token_max_days = 90                          # max lifetime of personal API tokens while OIDC is on
 
-# One [[oidc.providers]] block per IdP. The sub-tables below ([oidc.providers.ui], …) belong to
-# the provider block above them (standard TOML array-of-tables nesting).
-[[oidc.providers]]
-id           = "staff"                # [a-z0-9-]{1,32}, unique; used in URLs, env vars and --provider
+# One table per IdP, keyed by the provider id: [oidc.providers.<id>]. The id is
+# [a-z0-9-]{1,32} and is used in URLs, env vars and --provider. Every sub-table header repeats
+# the id, so it is always clear which provider a table belongs to.
+[oidc.providers.staff]
 display_name = "Contoso"              # "Sign in with <display_name>"
 issuer       = "https://idp.example.com/realms/ferroacs"   # must equal the `iss` claim; unique
 # Optional: where to fetch discovery/JWKS when the issuer URL isn't reachable from the server
@@ -45,56 +45,55 @@ issuer       = "https://idp.example.com/realms/ferroacs"   # must equal the `iss
 # discovery_url = "http://keycloak:8080/realms/ferroacs/.well-known/openid-configuration"
 # username_prefix = ""                # prepended to the username claim for this provider (§2.1)
 
-[oidc.providers.ui]                   # optional; omit => this provider is not offered for UI login
+[oidc.providers.staff.ui]             # optional; omit => this provider is not offered for UI login
 client_id = "ferroacs-ui"
-# client secret from FERROACS_OIDC_<ID>_CLIENT_SECRET (id upper-cased, '-' => '_'), never from the file
+# client secret from FERROACS_OIDC_STAFF_CLIENT_SECRET (id upper-cased, '-' => '_'), never from the file
 scopes    = ["openid", "profile", "email"]
 
-[oidc.providers.cli]                  # optional; omit => `ferroacs login` cannot use this provider
+[oidc.providers.staff.cli]            # optional; omit => `ferroacs login` cannot use this provider
 client_id = "ferroacs-cli"            # public client, no secret
 scopes    = ["openid", "offline_access", "profile"]   # + provider-specific API scope
 
-[oidc.providers.api]                  # optional; omit => bearer JWTs from this issuer are rejected
+[oidc.providers.staff.api]            # optional; omit => bearer JWTs from this issuer are rejected
 audience   = "ferroacs-api"           # required `aud` on bearer access tokens
 algorithms = ["RS256", "ES256"]       # allowlist; `none` and HS* are always rejected
 
-[oidc.providers.claims]
+[oidc.providers.staff.claims]
 subject  = "sub"                      # Entra: "oid" (sub is pairwise per application)
 username = "preferred_username"       # matched against users.username (after username_prefix)
 name     = "name"
 roles    = "groups"                   # Entra app roles: "roles"; Auth0: "https://ferroacs/roles"
 # scopes = "groups"                   # claim read by scope_map; defaults to `roles`
 
-[oidc.providers.provisioning]
+[oidc.providers.staff.provisioning]
 jit              = false              # create unknown users on first login
 link_by_username = false              # bind an unlinked existing user by username claim (§3)
 default_role     = "read_only"        # role of JIT users; only valid when role_map is absent
 
-[oidc.providers.role_map]             # omit entirely => roles are managed locally
+[oidc.providers.staff.role_map]       # omit entirely => roles are managed locally
 admin     = ["ferroacs-admins"]
 operator  = ["ferroacs-operators"]
 read_only = ["ferroacs-readers"]
 
-# Optional; omit entirely => scopes are managed locally (§3).
-[[oidc.providers.scope_map]]
+# Optional; omit entirely => scopes are managed locally (§3). A list, one entry per mapping.
+[[oidc.providers.staff.scope_map]]
 groups    = ["acs-vendor-x"]          # values of claims.scopes (defaults to claims.roles)
 unit_type = "HGW-1000"                # unit type name
 profile   = "default"                 # optional; omitted => the whole unit type
 
 # A second IdP, e.g. contractors. Only what differs is shown.
-[[oidc.providers]]
-id              = "partners"
+[oidc.providers.partners]
 display_name    = "Partner login"
 issuer          = "https://partners.eu.auth0.com/"
 username_prefix = "partner-"
 
-[oidc.providers.ui]
+[oidc.providers.partners.ui]
 client_id = "…"
 
-[oidc.providers.claims]
+[oidc.providers.partners.claims]
 roles = "https://ferroacs/roles"
 
-[oidc.providers.role_map]
+[oidc.providers.partners.role_map]
 read_only = ["ferroacs-readers"]
 ```
 
@@ -102,8 +101,12 @@ read_only = ["ferroacs-readers"]
 {client_id, scopes}, audience}]` with only the non-secret parts, listing the providers that have
 a `cli` table. This means the CLI only needs the server URL.
 
-**Config validation (startup fails):** no providers; duplicate `id` or `issuer`; bad `id`
-charset; a provider with none of `ui`/`cli`/`api`; a missing UI client secret;
+Providers are deserialized into an `IndexMap<ProviderId, Provider>` (the `toml` crate's
+`preserve_order` feature), so the login page lists them in file order. A duplicate id cannot
+happen: TOML itself rejects a second `[oidc.providers.<id>]` table.
+
+**Config validation (startup fails):** no providers; duplicate `issuer`; an id that doesn't
+match `[a-z0-9-]{1,32}`; a provider with none of `ui`/`cli`/`api`; a missing UI client secret;
 `default_role` set together with `role_map`; `link_by_username = true` on more than one
 provider; a `username_prefix` that is not a valid username fragment (§3).
 
@@ -125,8 +128,8 @@ JWKS refresh) is reported by a new `oidc_providers` field in `GET /api/v1/status
 
 Most of the design is per provider. These rules cover how providers interact:
 
-- **Identity** is `(users.oidc_issuer, users.oidc_subject)`, keyed by issuer, not by `id`, so
-  renaming an `id` is safe. Changing a provider's `issuer` URL unlinks its users. Relink them
+- **Identity** is `(users.oidc_issuer, users.oidc_subject)`, keyed by issuer, not by provider
+  id, so renaming an id (the table key) is safe. Changing a provider's `issuer` URL unlinks its users. Relink them
   with `ferroacs-server user set-subject --provider …`. A ferroacs user is linked to at most one
   provider identity.
 - **Usernames** are globally unique in ferroacs. The username claim gets the provider's
@@ -582,7 +585,8 @@ secret, unknown `kid` → refetch, back-channel `logout_token` with `nonce`/with
 replayed `jti`; role mapping (highest wins, no match → deny, `default_role` for JIT); scope
 mapping (union of entries, unknown names skipped, replace-on-change); subject/username binding
 rules (opt-in, `admin` excluded, `email_verified`); config validation (`default_role` +
-`role_map` rejected, duplicate `id`/`issuer`, `link_by_username` on two providers, bad `id`);
+`role_map` rejected, duplicate `issuer`, `link_by_username` on two providers, bad id, file order
+kept);
 bearer routing (exact `iss` match, unknown `iss` → 401, provider without `api` → 401);
 RFC 9207 `iss` handling (mismatch rejected, required when advertised); `username_prefix` and
 `username_taken`; `return_to` validation.
@@ -653,7 +657,7 @@ optional browser smoke test can come later.
 
 ## 11. Implementation phases
 
-1. Config (`[[oidc.providers]]` + validation), per-provider discovery/JWKS cache, token
+1. Config (`[oidc.providers.<id>]` + validation), per-provider discovery/JWKS cache, token
    validation and `iss` routing as a library + unit tests (not yet wired into `resolve()`);
    migration (nullable `password_hash`, expired-row sweep); server `user`/`token` subcommands;
    API/UI/CLI user provisioning without passwords; API token max lifetime; disabling
@@ -676,7 +680,7 @@ All resolved during review (2026-11-29). No open questions remain.
 | Username binding can be abused (reassigned/edited usernames) | **Opt-in** via `link_by_username` (off by default). It never applies to the bootstrap `admin`, and `email_verified` is required for email. Linking by subject is the default (§3). |
 | Personal API tokens outlive IdP removal | **Max lifetime** `api_token_max_days` (default 90) for tokens created while OIDC is on. Older tokens are left alone and reported at startup (§5). |
 | Default role for users matching no group | With `role_map`, no match means **deny**. Without `role_map`, JIT users get `provisioning.default_role` (default `read_only`). Setting both is a config error (§2, §3). |
-| More than one issuer | **Supported from the start** via `[[oidc.providers]]` (§2, §2.1). This was first decided as "single now, list-ready schema" and then revised in the same review, because changing the config shape later would be a breaking change. The extra work is mix-up protection, bearer routing by `iss`, username collisions (`username_prefix`, `username_taken`) and per-provider back-channel logout. |
+| More than one issuer | **Supported from the start** via `[oidc.providers.<id>]` tables (§2, §2.1). This was first decided as "single now, list-ready schema" and then revised in the same review, because changing the config shape later would be a breaking change. The extra work is mix-up protection, bearer routing by `iss`, username collisions (`username_prefix`, `username_taken`) and per-provider back-channel logout. |
 | Scopes from claims | **Optional `scope_map`** (group → unit type/profile). When set, the IdP is authoritative and local scope edits for OIDC users are blocked (§3). |
 | Admin view/revoke of UI sessions | **Yes, phase 6**: API, UI user page and `ferroacs-server user sessions --revoke-all` (§6). |
 | JIT / renaming from bearer access tokens (code review) | **No.** Bearer tokens only resolve linked users, and never rename. Access tokens often lack profile claims (§3). |
