@@ -23,6 +23,9 @@ impl Terminal for Unattended {
     fn ask_secret(&self, _: &str) -> std::io::Result<Option<String>> {
         Ok(None)
     }
+    fn piped_input(&self) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
     fn open_browser(&self, _: &str) -> bool {
         false
     }

@@ -44,8 +44,9 @@ pub struct Cli {
 pub enum Cmd {
     /// Sign in, and store the login for `--url`. A server with OIDC sends you to its identity
     /// provider, in the browser or with a code to enter on another device. Any other server
-    /// takes a username and password: the password is sent once, and the token that comes back
-    /// is used until it expires.
+    /// takes a username and password: the password is asked for on a terminal, or else read
+    /// from what is piped in. It is sent once, and the token that comes back is used until it
+    /// expires.
     Login(LoginArgs),
     /// End the stored login for `--url`.
     Logout,
@@ -86,12 +87,8 @@ pub enum Cmd {
 #[derive(Args, Debug)]
 pub struct LoginArgs {
     /// For a password login; asked for when left out.
-    #[arg(long, env = "FERROACS_USER")]
+    #[arg(long)]
     pub username: Option<String>,
-    /// For a password login; asked for when left out. Prefer the prompt or the environment
-    /// variable, which other users of this machine cannot see.
-    #[arg(long, env = "FERROACS_PASSWORD", hide_env_values = true)]
-    pub password: Option<String>,
     /// OIDC provider to sign in with; asked for when the server has several.
     #[arg(long)]
     pub provider: Option<String>,
@@ -549,12 +546,10 @@ pub enum DefCmd {
 #[derive(Subcommand, Debug)]
 pub enum UserCmd {
     List,
-    /// Create a user. A server without OIDC needs a password unless `--oidc-subject` is
-    /// given; a server with OIDC takes none.
+    /// Create a user. A server without OIDC gives them a password, which is asked for on a
+    /// terminal, or else read from what is piped in. A server with OIDC takes none.
     Create {
         username: String,
-        #[arg(long)]
-        password: Option<String>,
         #[arg(long, default_value = "operator")]
         role: String,
         /// OIDC provider of `--oidc-subject`; optional when the server has only one.
@@ -1145,7 +1140,13 @@ pub async fn run_with(cli: Cli, terminal: &dyn Terminal) -> anyhow::Result<Strin
         Cmd::Trigger(c) => def(&api, "triggers", c).await?,
         Cmd::User(c) => match c {
             UserCmd::List => api.get("/users").await?,
-            UserCmd::Create { username, password, role, provider, oidc_subject } => {
+            UserCmd::Create { username, role, provider, oidc_subject } => {
+                // Only a server with OIDC links subjects, and it takes no password.
+                let needs_password =
+                    oidc_subject.is_none() && !login::auth_config(&api).await?.oidc;
+                let password = needs_password
+                    .then(|| login::password(terminal))
+                    .transpose()?;
                 let oidc = oidc_subject.map(|subject| json!({"provider": provider, "subject": subject}));
                 api.post("/users", &json!({"username": username, "password": password, "role": role, "oidc": oidc})).await?
             }
@@ -1197,29 +1198,33 @@ async fn def(api: &Api, kind: &str, c: DefCmd) -> anyhow::Result<Value> {
 mod tests {
     use super::*;
 
-    /// `user create --password` shares its name with the global Basic auth password: neither
-    /// may stand in for the other.
+    /// No password is given on the command line, and the `login` ones are not global flags.
     #[test]
-    fn credentials_are_not_global_flags() {
+    fn passwords_are_not_flags() {
         let parse = |args: &[&str]| Cli::try_parse_from(["ferroacs"].iter().chain(args));
-        // Only `login` and `user create` take a password.
         for gone in [
             &["--user", "admin", "status"][..],
             &["status", "--password", "x"],
+            &["login", "--password", "x"],
+            &["login", "--password"],
+            &["user", "create", "bob", "--password", "bobs-pw"],
         ] {
             assert!(parse(gone).is_err(), "{gone:?}");
         }
-        let Cmd::User(UserCmd::Create { password, .. }) =
-            parse(&["user", "create", "bob", "--password", "bobs-pw"])
-                .unwrap()
-                .cmd
-        else {
-            panic!("user create");
-        };
-        assert_eq!(password.as_deref(), Some("bobs-pw"));
         // Whether a password is needed depends on the server.
         assert!(parse(&["user", "create", "bob"]).is_ok());
         assert!(parse(&["user", "create", "bob", "--provider", "p"]).is_err());
+    }
+
+    /// A password is typed or piped in, never taken from the environment.
+    #[test]
+    fn login_reads_no_environment_variables() {
+        use clap::CommandFactory as _;
+        let command = Cli::command();
+        let login = command.find_subcommand("login").expect("login");
+        for arg in login.get_arguments() {
+            assert_eq!(arg.get_env(), None, "{}", arg.get_id());
+        }
     }
 
     #[test]

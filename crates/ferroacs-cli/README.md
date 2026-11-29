@@ -22,8 +22,18 @@ ferroacs syslog search --unit-type 1 --contains "link down"
 `$XDG_CONFIG_HOME/ferroacs/credentials.json` (mode 0600; `--credentials` or
 `FERROACS_CREDENTIALS` picks another file). `ferroacs logout` removes and revokes it.
 
-**With a password** (`--username`, or the prompt): the password is sent once, and the token that
-comes back lasts 12 hours.
+**With a password:** `ferroacs login` asks for the username and password, showing a star for each
+character of the password. A script pipes the password in and names the user:
+
+```bash
+ferroacs login --username admin < password.txt
+```
+
+There is no flag or environment variable for the password: it is asked for on a terminal, and read
+from standard input otherwise. It is sent once, and the token that comes back lasts 12 hours.
+
+`ferroacs user create <name>` gets a new user's password the same way. A server with OIDC takes
+none.
 
 **With OIDC** you sign in at your identity provider; `--provider <id>` picks one when the server
 has several. By default the CLI opens your browser and receives the answer on `127.0.0.1`.
@@ -37,7 +47,7 @@ The access token is refreshed as it runs out, until the identity provider ends t
 `ferroacs logout` revokes the login at the provider where it can. With Keycloak that also ends
 logins to other ferroacs servers made through the same client and browser session.
 
-**Scripts** use an API token of their own (or, without OIDC, `FERROACS_PASSWORD` for `login`).
+**Scripts** use an API token of their own.
 Without OIDC, create one after logging in:
 
 ```bash

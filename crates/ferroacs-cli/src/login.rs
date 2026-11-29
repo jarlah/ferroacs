@@ -76,7 +76,7 @@ async fn replace_login(
 }
 
 /// How people sign in at the server. One that predates the question takes a password.
-async fn auth_config(api: &Api) -> anyhow::Result<AuthConfig> {
+pub async fn auth_config(api: &Api) -> anyhow::Result<AuthConfig> {
     let response = api
         .req(Method::GET, "/auth/config")
         .send()
@@ -106,9 +106,9 @@ pub async fn log_in(
     api.auth = Auth::None;
     let config = auth_config(api).await?;
     if config.oidc {
-        if args.username.is_some() || args.password.is_some() {
+        if args.username.is_some() {
             bail!(
-                "{} signs people in through an identity provider: leave out --username and --password (and FERROACS_USER and FERROACS_PASSWORD); scripts use an API token",
+                "{} signs people in through an identity provider: leave out --username; scripts use an API token",
                 api.base
             );
         }
@@ -134,14 +134,9 @@ async fn password_login(
         Some(u) => u,
         None => terminal
             .ask("Username: ")?
-            .context("no username given: pass --username or set FERROACS_USER")?,
+            .context("no username given, and no terminal to ask on: pass --username")?,
     };
-    let password = match args.password {
-        Some(p) => p,
-        None => terminal
-            .ask_secret("Password: ")?
-            .context("no password given: pass --password or set FERROACS_PASSWORD")?,
-    };
+    let password = password(terminal)?;
     let body = json!({"username": username, "password": password});
     let request = api.req(Method::POST, "/login/token").json(&body);
     let response = request.send().await.context("request failed")?;
@@ -170,6 +165,22 @@ async fn password_login(
         "logged in to {} as {username} until {expires_at}",
         api.base
     ))
+}
+
+/// The password: typed on a terminal, otherwise what is piped in.
+pub fn password(terminal: &dyn Terminal) -> anyhow::Result<String> {
+    if let Some(input) = terminal.piped_input()? {
+        // Without the line ending that `echo` or a file adds.
+        let line = input.strip_suffix('\n').unwrap_or(&input);
+        let password = line.strip_suffix('\r').unwrap_or(line);
+        if password.is_empty() {
+            bail!("no password on standard input");
+        }
+        return Ok(password.to_owned());
+    }
+    terminal
+        .ask_secret("Password: ")?
+        .context("no terminal to ask for the password on: pipe it in")
 }
 
 /// The provider to sign in with: the one asked for, the only one, or the person's choice.
@@ -441,6 +452,7 @@ mod tests {
     /// Answers every question with `answer`.
     struct Scripted {
         answer: Option<&'static str>,
+        piped: Option<&'static str>,
         shown: Mutex<String>,
     }
 
@@ -454,9 +466,42 @@ mod tests {
         fn ask_secret(&self, prompt: &str) -> std::io::Result<Option<String>> {
             self.ask(prompt)
         }
+        fn piped_input(&self) -> std::io::Result<Option<String>> {
+            Ok(self.piped.map(str::to_owned))
+        }
         fn open_browser(&self, _: &str) -> bool {
             false
         }
+    }
+
+    #[test]
+    fn the_password_is_piped_in_or_typed() {
+        let read = |piped, typed| {
+            let terminal = Scripted {
+                answer: typed,
+                piped,
+                shown: Mutex::default(),
+            };
+            password(&terminal).map_err(|e| e.to_string())
+        };
+        // Piped input loses only its line ending.
+        for (input, expected) in [
+            ("secret", "secret"),
+            ("secret\n", "secret"),
+            ("secret\r\n", "secret"),
+            (" two words \n", " two words "),
+            ("ends in a newline\n\n", "ends in a newline\n"),
+        ] {
+            let password = read(Some(input), None);
+            assert_eq!(password.as_deref(), Ok(expected), "{input:?}");
+        }
+        for empty in ["", "\n", "\r\n"] {
+            let error = read(Some(empty), Some("typed")).expect_err("empty");
+            assert!(error.contains("no password"), "{error}");
+        }
+        assert_eq!(read(None, Some("typed")).as_deref(), Ok("typed"));
+        let error = read(None, None).expect_err("nobody to ask");
+        assert!(error.contains("pipe it in"), "{error}");
     }
 
     fn provider(id: &str) -> CliProvider {
@@ -478,6 +523,7 @@ mod tests {
         let pick = |providers: &[CliProvider], wanted, answer| {
             let terminal = Scripted {
                 answer,
+                piped: None,
                 shown: Mutex::default(),
             };
             choose(providers, wanted, &terminal)

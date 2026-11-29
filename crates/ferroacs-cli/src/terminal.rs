@@ -1,6 +1,6 @@
 //! The person at the other end of a command that needs them.
 
-use std::io::{BufRead as _, IsTerminal as _};
+use std::io::{BufRead as _, IsTerminal as _, Read as _};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -11,8 +11,11 @@ pub trait Terminal: Send + Sync {
     /// The line typed in answer to `prompt`; `None` when there is nobody to ask.
     fn ask(&self, prompt: &str) -> std::io::Result<Option<String>>;
 
-    /// Like [`Terminal::ask`], without showing what is typed.
+    /// Like [`Terminal::ask`], showing a star for each character typed.
     fn ask_secret(&self, prompt: &str) -> std::io::Result<Option<String>>;
+
+    /// What was piped or redirected to standard input; `None` when it is a terminal.
+    fn piped_input(&self) -> std::io::Result<Option<String>>;
 
     /// Opens `url` in the person's browser; `false` when there is none to open.
     fn open_browser(&self, url: &str) -> bool;
@@ -41,7 +44,21 @@ impl Terminal for Console {
         if !std::io::stdin().is_terminal() {
             return Ok(None);
         }
-        rpassword::prompt_password(prompt).map(Some)
+        let stars = rpassword::ConfigBuilder::new()
+            .password_feedback_mask('*')
+            .build();
+        rpassword::prompt_password_with_config(prompt, stars).map(Some)
+    }
+
+    fn piped_input(&self) -> std::io::Result<Option<String>> {
+        let stdin = std::io::stdin();
+        if stdin.is_terminal() {
+            return Ok(None);
+        }
+        let mut input = String::new();
+        // Far more than any password; something endless is not read for ever.
+        stdin.lock().take(64 * 1024).read_to_string(&mut input)?;
+        Ok(Some(input))
     }
 
     fn open_browser(&self, url: &str) -> bool {

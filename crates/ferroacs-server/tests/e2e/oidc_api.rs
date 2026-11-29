@@ -544,16 +544,12 @@ async fn cli_reports_why_a_login_failed(pool: PgPool) {
     assert_eq!(idp.state().revoked, Vec::<String>::new());
     assert!(stored_login(&file, &server.base).is_null());
 
-    for args in [
-        &["login", "--username", "alice"][..],
-        &["login", "--password", "secret-password"],
-    ] {
-        let error = run(&server.base, &file, args)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("identity provider"), "{error}");
-    }
+    let args = ["login", "--username", "alice"];
+    let error = run(&server.base, &file, &args)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("identity provider"), "{error}");
     let plain = common::start(pool.clone(), common::config()).await;
     for flag in ["--device", "--no-browser", "--provider=staff"] {
         let error = run(&plain.base, &file, &["login", flag])

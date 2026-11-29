@@ -339,6 +339,8 @@ require a password of at least 8 characters. While OIDC is on:
   `DELETE` unlinks one. `PUT /api/v1/users/{id}` rejects a `password` with `400`.
 - `GET /api/v1/users` includes each user's `provider` (id, or `null`).
 - The UI user form swaps the password field for provider + subject fields.
+- Without OIDC, `ferroacs user create` asks for the new password on a terminal, or reads it from a
+  pipe. It asks `GET /api/v1/auth/config` whether one is needed.
 - `ferroacs user create [--provider …] --oidc-subject …`, `ferroacs user set-subject` and
   `unset-subject` mirror the API.
 
@@ -413,7 +415,9 @@ cover revocation.
 
 ## 5. CLI
 
-Without OIDC, `ferroacs login [--username <name>]` asks for the password, sends it once to
+Without OIDC, `ferroacs login [--username <name>]` asks for the username and password
+(on a terminal, shown as stars; otherwise the password is read from a pipe, and `--username` is
+needed; no flag or environment variable holds it), sends the password once to
 `POST /api/v1/login/token` and stores the token that comes back. The token lasts 12 hours, is
 marked as a password login (`api_tokens.password_login`), is revoked by `ferroacs logout` (or
 the next `login`), is swept once expired and is refused while OIDC is on. The OIDC login below
@@ -461,7 +465,7 @@ requests that carry tokens follow no redirects.
 
 Credential precedence: `--token`/`FERROACS_TOKEN` (API token) > the stored login for `--url`.
 When the server has OIDC enabled, a password login gets `403`; `ferroacs login` uses a provider
-instead (it asks `GET /api/v1/auth/config`, not by retrying). `--username`/`--password` are then
+instead (it asks `GET /api/v1/auth/config`, not by retrying). `--username` is then
 an error, as `--provider`/`--device`/`--no-browser` are against a server without OIDC. A server
 that answers the question with `404` predates it and is sent a password.
 

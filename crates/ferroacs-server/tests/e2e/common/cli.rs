@@ -50,6 +50,21 @@ pub async fn run_with_token(
     ferroacs_cli::run_with(parse(base, credentials, token, args)?, &terminal).await
 }
 
+/// [`run`] with `input` piped to the command.
+pub async fn run_piped(
+    base: &str,
+    credentials: &str,
+    input: &'static str,
+    args: &[&str],
+) -> anyhow::Result<String> {
+    let how = Login {
+        piped: Some(input),
+        ..Login::default()
+    };
+    let (terminal, _shown, _opened) = Scripted::new(how);
+    ferroacs_cli::run_with(parse(base, credentials, "", args)?, &terminal).await
+}
+
 /// How the person at the terminal behaves.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Login {
@@ -57,6 +72,8 @@ pub struct Login {
     pub browser: bool,
     /// The answer to a question; `None` when nobody can be asked.
     pub answer: Option<&'static str>,
+    /// What is piped to the command; `None` when nothing is.
+    pub piped: Option<&'static str>,
 }
 
 struct Scripted {
@@ -86,6 +103,10 @@ impl Terminal for Scripted {
 
     fn ask_secret(&self, prompt: &str) -> std::io::Result<Option<String>> {
         self.ask(prompt)
+    }
+
+    fn piped_input(&self) -> std::io::Result<Option<String>> {
+        Ok(self.how.piped.map(str::to_owned))
     }
 
     fn open_browser(&self, url: &str) -> bool {
