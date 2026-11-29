@@ -217,12 +217,16 @@ pub async fn scope_ids(
         .iter()
         .map(|(_, p)| p.map(ToString::to_string).unwrap_or_default())
         .collect();
+    // Subqueries, not outer joins: whether sqlx takes a joined column to be nullable depends
+    // on how the database plans the query.
     let rows = sqlx::query!(
-        r#"SELECT u.id AS "unit_type: Option<UnitTypeId>", p.id AS "profile: Option<ProfileId>",
+        r#"SELECT (SELECT u.id FROM unit_types u WHERE u.name = w.unit_type)
+                      AS "unit_type?: UnitTypeId",
+                  (SELECT p.id FROM profiles p JOIN unit_types u ON u.id = p.unit_type_id
+                    WHERE u.name = w.unit_type AND p.name = w.profile)
+                      AS "profile?: ProfileId",
                   w.profile <> '' AS "narrowed!"
            FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w(unit_type, profile, n)
-           LEFT JOIN unit_types u ON u.name = w.unit_type
-           LEFT JOIN profiles p ON p.unit_type_id = u.id AND p.name = w.profile
            ORDER BY w.n"#,
         &unit_types,
         &profiles,
