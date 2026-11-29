@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE usp_requests SET superseded = true\n           WHERE device_id = $1 AND expires_at > now() AND NOT superseded\n           RETURNING state AS \"state: Json<serde_json::Value>\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state: Json<serde_json::Value>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "usp_requests",
+            "name": "state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5e6e531b205a6fb69a63de3c354cd17a8622d17cb28b8d83e22e9121285746d5"
+}

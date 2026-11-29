@@ -14,3 +14,10 @@ session.
 
 USP: outstanding requests in `usp_requests` keyed by `msg_id`; any node that receives the
 response (MQTT shared subscription or the WS node) completes it.
+
+An agent can connect again while the server still has unread messages or unanswered requests
+from before, as after a firmware reboot. On the Connect record the outstanding requests are
+marked superseded: they no longer hold back a new round, which also takes over any transfer
+results they were told of, but a late response still completes them. Replies go to the newest
+WebSocket connection: connections are numbered as they open, and an older one cannot take the
+reply route back while a newer one is open.

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT EXISTS (SELECT 1 FROM usp_requests WHERE device_id = $1 AND expires_at > now()) AS \"e!\"",
+  "query": "SELECT EXISTS (SELECT 1 FROM usp_requests\n                          WHERE device_id = $1 AND expires_at > now() AND NOT superseded) AS \"e!\"",
   "describe": {
     "columns": [
       {
@@ -19,5 +19,5 @@
       null
     ]
   },
-  "hash": "d86d75b21c9e167bb28b979249875c064f5781812b0e04c90646988a0f00e5d0"
+  "hash": "68aa7878a8ed41d1f14ab02fea711320f4f6e56875abd8a8fdd3ddcd0851882f"
 }

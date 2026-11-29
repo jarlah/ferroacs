@@ -23,3 +23,4 @@ mod ops;
 mod syslog;
 mod tls;
 mod usp;
+mod usp_reconnect;

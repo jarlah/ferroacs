@@ -48,11 +48,31 @@ pub async fn take_round<T: DeserializeOwned>(
 /// Whether a round is in progress for the device.
 pub async fn round_in_progress(pool: &PgPool, device: &DeviceId) -> StorageResult<bool> {
     Ok(sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM usp_requests WHERE device_id = $1 AND expires_at > now()) AS "e!""#,
+        r#"SELECT EXISTS (SELECT 1 FROM usp_requests
+                          WHERE device_id = $1 AND expires_at > now() AND NOT superseded) AS "e!""#,
         device as &DeviceId
     )
     .fetch_one(pool)
     .await?)
+}
+
+/// Takes the device's outstanding rounds out of progress, for when the agent connected again,
+/// and returns them. A response to one of them still resumes it.
+pub async fn supersede_rounds<T: DeserializeOwned>(
+    pool: &PgPool,
+    device: &DeviceId,
+) -> StorageResult<Vec<T>> {
+    let rows = sqlx::query_scalar!(
+        r#"UPDATE usp_requests SET superseded = true
+           WHERE device_id = $1 AND expires_at > now() AND NOT superseded
+           RETURNING state AS "state: Json<serde_json::Value>""#,
+        device as &DeviceId
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|v| serde_json::from_value(v.0).map_err(|e| StorageError::corrupt("usp_requests", e)))
+        .collect()
 }
 
 pub async fn sweep_rounds(pool: &PgPool) -> StorageResult<u64> {
@@ -64,15 +84,46 @@ pub async fn sweep_rounds(pool: &PgPool) -> StorageResult<u64> {
     )
 }
 
+/// A number for a new WebSocket connection, higher than that of every earlier one.
+pub async fn next_ws_connection(pool: &PgPool) -> StorageResult<i64> {
+    Ok(
+        sqlx::query_scalar!(r#"SELECT nextval('usp_ws_connections') AS "n!""#)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+/// Records where to reach the agent, unless a newer WebSocket connection than the one given is
+/// recorded.
 pub async fn set_reply_to<T: Serialize + Sync>(
     pool: &PgPool,
     device: &DeviceId,
     reply_to: &T,
 ) -> StorageResult<()> {
     sqlx::query!(
-        "UPDATE devices SET usp_reply_to = $2 WHERE device_id = $1",
+        r#"UPDATE devices SET usp_reply_to = $2
+           WHERE device_id = $1
+             AND (($2::jsonb ->> 'connection')::bigint < (usp_reply_to ->> 'connection')::bigint)
+                 IS NOT TRUE"#,
         device as &DeviceId,
         Json(reply_to) as _
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Forgets the reply route if it is this WebSocket connection, which has closed.
+pub async fn release_ws_reply_to(
+    pool: &PgPool,
+    device: &DeviceId,
+    connection: i64,
+) -> StorageResult<()> {
+    sqlx::query!(
+        "UPDATE devices SET usp_reply_to = NULL
+         WHERE device_id = $1 AND (usp_reply_to ->> 'connection')::bigint = $2",
+        device as &DeviceId,
+        connection
     )
     .execute(pool)
     .await?;
@@ -146,7 +197,7 @@ pub async fn append_events<E: Serialize + Sync>(
                   '{data,facts,event_codes}', COALESCE(state #> '{data,facts,event_codes}', '[]'::jsonb) || $3::jsonb),
                 '{data,facts,reported,software_version}',
                 COALESCE(to_jsonb($4::text), state #> '{data,facts,reported,software_version}', 'null'::jsonb))
-           WHERE device_id = $1 AND expires_at > now()"#,
+           WHERE device_id = $1 AND expires_at > now() AND NOT superseded"#,
         device as &DeviceId,
         Json(events) as _,
         Json(codes) as _,

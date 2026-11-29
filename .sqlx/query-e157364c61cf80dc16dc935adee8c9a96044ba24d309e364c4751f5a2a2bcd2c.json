@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET usp_reply_to = NULL\n         WHERE device_id = $1 AND (usp_reply_to ->> 'connection')::bigint = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e157364c61cf80dc16dc935adee8c9a96044ba24d309e364c4751f5a2a2bcd2c"
+}
