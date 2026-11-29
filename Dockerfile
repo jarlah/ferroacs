@@ -2,6 +2,9 @@
 # ferroacs: one binary + the compiled UI. Build: `docker build -t ferroacs .`
 
 FROM rust:1-bookworm AS chef
+# The image's toolchain throughout. `rust-toolchain.toml` would otherwise switch to a newly
+# downloaded one, also halfway through cooking, where `cargo chef cook` writes the file out.
+ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
 WORKDIR /src
 RUN rustup target add wasm32-unknown-unknown \
  && curl -fsSL https://github.com/LukeMathWalker/cargo-chef/releases/download/v0.1.78/cargo-chef-x86_64-unknown-linux-gnu.tar.xz \
@@ -15,16 +18,24 @@ FROM chef AS planner
 COPY . .
 RUN cargo chef prepare --recipe-path recipe.json
 
-FROM chef AS build
+# The dependencies alone, so that CI can cache them without the rest of the build. They are
+# rebuilt only when Cargo.toml / Cargo.lock change. Cargo reuses them only if they are built the
+# way the next stage builds them: one `cook` for each of its builds, with the same packages and
+# features.
+FROM chef AS deps
 ENV SQLX_OFFLINE=true
 COPY --from=planner /src/recipe.json recipe.json
-# Cook native and WASM dependencies in cached layers (rebuilt only when Cargo.toml / Cargo.lock change).
-# cargo-leptos builds the frontend WASM crate in CARGO_TARGET_DIR=target/front.
+# The server, the CLI with the simulator, and the WASM frontend, which cargo-leptos builds in
+# CARGO_TARGET_DIR=target/front.
 RUN cargo chef cook --release --recipe-path recipe.json \
-      --package ferroacs-server --package ferroacs-cli --package ferroacs-sim \
+      --package ferroacs-server --no-default-features --features ui \
+ && cargo chef cook --release --recipe-path recipe.json \
+      --package ferroacs-cli --package ferroacs-sim \
  && CARGO_TARGET_DIR=target/front cargo chef cook --profile wasm-release \
       --target wasm32-unknown-unknown --recipe-path recipe.json \
       --package ferroacs-ui --no-default-features --features hydrate
+
+FROM deps AS build
 COPY . .
 # Queries are checked against the committed .sqlx metadata; no database at build time.
 RUN cargo leptos build --release \
