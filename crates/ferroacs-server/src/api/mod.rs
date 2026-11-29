@@ -12,13 +12,13 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use ferroacs_model::api::Principal;
-use ferroacs_model::ids::{ProfileId, UnitTypeId};
+use ferroacs_model::ids::{ProfileId, ProfileName, UnitTypeId};
 use ferroacs_storage::StorageError;
-use ferroacs_storage::users::{self, Authority, Role, User};
+use ferroacs_storage::users::{self, Authority, Role, Scope, User};
 use serde_json::json;
 
 use crate::app::AppState;
-use crate::oidc::resolve::{ResolveError, resolve_bearer};
+use crate::oidc::resolve::{ResolveError, named_scopes, resolve_bearer};
 use crate::oidc::{Providers, TokenError, looks_like_jwt};
 
 pub const UI_COOKIE: &str = "ferroacs_ui";
@@ -210,12 +210,20 @@ pub async fn principal(pool: &sqlx::PgPool, user: User) -> Result<Principal, Sto
     users::principal(pool, user).await
 }
 
+/// Who a request comes from.
+struct Caller {
+    user: User,
+    authority: Authority,
+    /// Scopes an access token gives; `None` when the stored ones apply.
+    scopes: Option<Vec<Scope>>,
+}
+
 /// The user of an access token from an IdP.
 async fn idp_user(
     state: &AppState,
     providers: &Providers,
     token: &str,
-) -> Result<(User, Authority), ApiError> {
+) -> Result<Caller, ApiError> {
     let invalid = || ApiError(StatusCode::UNAUTHORIZED, "invalid access token".into());
     let verified = providers
         .verify_access_token(token)
@@ -232,7 +240,7 @@ async fn idp_user(
             }
         })?;
     let provider = providers.get(&verified.provider).ok_or_else(invalid)?;
-    let user = resolve_bearer(&state.pool, provider, &verified)
+    let bearer = resolve_bearer(&state.pool, provider, &verified)
         .await
         .map_err(|e| match e {
             ResolveError::Denied(failure) => {
@@ -244,10 +252,14 @@ async fn idp_user(
             }
             ResolveError::Storage(e) => e.into(),
         })?;
-    Ok((user, Authority::Identity(verified.identity())))
+    Ok(Caller {
+        user: bearer.user,
+        authority: Authority::Identity(verified.identity()),
+        scopes: bearer.scopes,
+    })
 }
 
-async fn resolve(state: &AppState, parts: &Parts) -> Result<Option<(User, Authority)>, ApiError> {
+async fn resolve(state: &AppState, parts: &Parts) -> Result<Option<Caller>, ApiError> {
     let pool = &state.pool;
     let idp_only = state.config.oidc.is_some();
     if let Some(token) = bearer(&parts.headers) {
@@ -258,18 +270,22 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Option<(User, Author
             return Ok(Some(idp_user(state, providers, token).await?));
         }
         return match users::user_for_token(pool, token, idp_only).await? {
-            Some(id) => Ok(Some((
-                users::get(pool, id).await?,
-                Authority::api_token(token),
-            ))),
+            Some(id) => Ok(Some(Caller {
+                user: users::get(pool, id).await?,
+                authority: Authority::api_token(token),
+                scopes: None,
+            })),
             None => Ok(None),
         };
     }
     if let Some(secret) = cookie_value(&parts.headers, UI_COOKIE)
         && let Some(id) = users::user_for_session(pool, &secret, idp_only).await?
     {
-        let authority = Authority::session(&secret);
-        return Ok(Some((users::get(pool, id).await?, authority)));
+        return Ok(Some(Caller {
+            user: users::get(pool, id).await?,
+            authority: Authority::session(&secret),
+            scopes: None,
+        }));
     }
     Ok(None)
 }
@@ -278,13 +294,25 @@ impl FromRequestParts<AppState> for Auth {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let Some((user, authority)) = resolve(state, parts).await? else {
+        let Some(Caller {
+            user,
+            authority,
+            scopes,
+        }) = resolve(state, parts).await?
+        else {
             return Err(ApiError(
                 StatusCode::UNAUTHORIZED,
                 "authentication required".into(),
             ));
         };
-        let principal = principal(&state.pool, user.clone()).await?;
+        let principal = match scopes {
+            // What this request is allowed to do follows its own token.
+            Some(scopes) if user.role != Role::Admin => Principal {
+                user: user.clone(),
+                scopes: Some(scopes),
+            },
+            _ => principal(&state.pool, user.clone()).await?,
+        };
         Ok(Self {
             user,
             principal,
@@ -336,6 +364,26 @@ pub async fn report_unexpiring_tokens(state: &AppState) -> anyhow::Result<()> {
             tokens,
             "API tokens that never expire exist; they keep working when their owner is removed at the identity provider, so review them"
         );
+    }
+    Ok(())
+}
+
+/// Reports `scope_map` entries that name a unit type or profile that does not exist. They
+/// grant nothing until it does.
+pub async fn report_unknown_scope_names(state: &AppState) -> anyhow::Result<()> {
+    let Some(oidc) = &state.config.oidc else {
+        return Ok(());
+    };
+    for (provider, entry) in oidc.scope_mappings() {
+        let (_, unknown) = named_scopes(&state.pool, &[entry]).await?;
+        if !unknown.is_empty() {
+            tracing::warn!(
+                %provider,
+                unit_type = %entry.unit_type,
+                profile = ?entry.profile.as_ref().map(ProfileName::as_str),
+                "scope_map names an unknown unit type or profile"
+            );
+        }
     }
     Ok(())
 }

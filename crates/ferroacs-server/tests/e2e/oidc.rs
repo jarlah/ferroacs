@@ -474,6 +474,53 @@ async fn logs_out_at_the_provider_too(pool: PgPool) {
     assert_eq!(browser.whoami().await, None);
 }
 
+/// Scenario 10.
+#[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
+async fn maps_groups_to_scopes(pool: PgPool) {
+    let Some(mock) = Mock::connect() else {
+        return;
+    };
+    let extra = format!(
+        "{}\n[[{{p}}.scope_map]]\ngroups = [\"vendor-x\"]\nunit_type = \"GW\"\n",
+        jit()
+    );
+    let server = mock.serve(&pool, &[(STAFF, &extra)]).await;
+    let mut admin = Browser::new(&server.base);
+    sign_in(&mut admin, "staff", &alice()).await;
+    let body = json!({"name": "GW", "vendor": "", "description": "", "protocol": "cwmp"});
+    let (status, ut) = api(&mut admin, Method::POST, "/unit-types", body).await;
+    assert_eq!(status, StatusCode::OK, "{ut}");
+    let ut = ut["id"].as_i64().unwrap();
+
+    let vendor = person("oscar", &["ferroacs-operators", "vendor-x"]);
+    let mut browser = Browser::new(&server.base);
+    sign_in(&mut browser, "staff", &vendor).await;
+    let id = user(&pool, "oscar").await.unwrap().0.id;
+    let scopes = async || {
+        let scopes = users::scopes(&pool, id).await.unwrap();
+        scopes
+            .into_iter()
+            .map(|(_, s)| (s.unit_type_id.get(), s.profile_id))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(scopes().await, [(ut, None)]);
+
+    let path = format!("/users/{id}/permissions");
+    let scope = json!({"unit_type_id": ut, "profile_id": null});
+    let (status, v) = api(&mut admin, Method::POST, &path, scope).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+
+    // Out of the group at the provider: the next request drops the scope.
+    let token = mock.access_token(STAFF.1, &oscar(), json!({})).await;
+    assert_eq!(whoami(&server.base, &token).await.0, StatusCode::OK);
+    assert_eq!(scopes().await, []);
+    // And the next login gives what the groups give then.
+    sign_in(&mut Browser::new(&server.base), "staff", &vendor).await;
+    assert_eq!(scopes().await, [(ut, None)]);
+    sign_in(&mut Browser::new(&server.base), "staff", &oscar()).await;
+    assert_eq!(scopes().await, []);
+}
+
 /// Scenario 12.
 #[sqlx::test(migrator = "ferroacs_storage::MIGRATOR")]
 async fn bounds_api_token_lifetimes(pool: PgPool) {

@@ -634,7 +634,7 @@ pub fn UsersPage() -> impl IntoView {
                     <tbody>{rows.into_iter().map(|r| { let uid = r.user.id.get(); view! {
                         <tr><td data-label="User"><a href=format!("/users/{uid}")>{r.user.username.to_string()}</a></td><td data-label="Role">{badge(if r.user.role == ferroacs_model::api::Role::Admin { "primary" } else { "" }, r.user.role.as_str())}</td>
                             <td data-label="Unit types" class="wrap">
-                                <ScopesCell user=uid scopes=r.scopes.clone() unit_types=ts.clone() on_change=move || list.refetch()/></td>
+                                <ScopesCell user=uid scopes=r.scopes.clone() managed=r.scopes_managed unit_types=ts.clone() on_change=move || list.refetch()/></td>
                             {identities.then(|| view! { <td data-label="Identity provider" class="wrap">
                                 <IdentityCell user=uid identity=r.identity.clone() providers=providers.clone() on_change=move || list.refetch()/></td> })}
                             <td><ConfirmButton label="Delete" title="Delete user?" message=format!("{} loses access immediately.", r.user.username) class="sm danger"
@@ -650,6 +650,8 @@ pub fn UsersPage() -> impl IntoView {
 fn ScopesCell(
     user: i64,
     scopes: Vec<(i64, i64, Option<i64>)>,
+    /// Shown, but not to be changed: the identity provider decides them.
+    managed: bool,
     unit_types: Vec<(i64, String)>,
     on_change: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -660,13 +662,25 @@ fn ScopesCell(
             .find(|(i, _)| *i == id)
             .map_or(id.to_string(), |(_, n)| n.clone())
     };
+    let label = move |u: i64, p: Option<i64>| {
+        let profile = p.map(|p| format!(" / profile {p}")).unwrap_or_default();
+        format!("{}{profile}", name_of(u))
+    };
+    if managed {
+        return view! {
+            <div class="row">{scopes.into_iter().map(|(_, u, p)| view! { <span class="badge plain">{label(u, p)}</span> }).collect_view()}
+                <span class="small">"Managed by the identity provider"</span></div>
+        }
+        .into_any();
+    }
     view! {
-        <div class="row">{scopes.iter().map(|(pid, u, p)| { let pid = *pid; view! { <span class="badge plain">{format!("{}{}", name_of(*u), p.map(|p| format!(" / profile {p}")).unwrap_or_default())}
-            <a href="#" on:click=move |e| { e.prevent_default(); leptos::task::spawn_local(async move { let _ = revoke(pid).await; on_change(); }); }>" ×"</a></span> }}).collect_view()}
+        <div class="row">{scopes.iter().map(|(pid, u, p)| { let pid = *pid; view! { <span class="badge plain">{label(*u, *p)}
+            <a href="#" on:click=move |e| { e.prevent_default(); leptos::task::spawn_local(async move { if let Err(e) = revoke(pid).await { toast.error(msg(&e)); } on_change(); }); }>" ×"</a></span> }}).collect_view()}
         <select class="input" style="max-width:180px" on:change=move |e| { if let Ok(u) = event_target_value(&e).parse::<i64>() {
             leptos::task::spawn_local(async move { match grant(user, u, None).await { Ok(()) => { toast.ok("Granted"); on_change(); } Err(e) => toast.error(msg(&e)) } }); } }>
             <option>"Grant…"</option>{unit_types.iter().map(|(i, n)| view! { <option value=i.to_string()>{n.clone()}</option> }).collect_view()}</select></div>
     }
+    .into_any()
 }
 
 #[component]
@@ -701,7 +715,7 @@ pub fn UserPage() -> impl IntoView {
                     <div class="card card-body stack">
                         <h2>"Unit types"</h2>
                         {admin.then(|| view! { <p class="small">"Admins see everything, whatever is granted here."</p> })}
-                        <ScopesCell user=uid scopes=row.scopes unit_types=ts on_change=move || data.refetch()/>
+                        <ScopesCell user=uid scopes=row.scopes managed=row.scopes_managed unit_types=ts on_change=move || data.refetch()/>
                     </div>
                 }
             }) }}

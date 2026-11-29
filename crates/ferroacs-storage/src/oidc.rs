@@ -1,12 +1,14 @@
 //! OIDC login: pending authorization requests, and matching IdP identities to users
 //! (design/OIDC.md §3, §4).
 
-use ferroacs_model::ids::{ProviderId, UserId, Username};
+use ferroacs_model::ids::{
+    ProfileId, ProfileName, ProviderId, UnitTypeId, UnitTypeName, UserId, Username,
+};
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 
 use crate::error::{StorageError, StorageResult, parse};
-use crate::users::{IdpSession, OidcIdentity, Role, User, sha256_hex};
+use crate::users::{self, IdpSession, OidcIdentity, Role, Scope, User, sha256_hex};
 
 /// What a login that was sent to the IdP has to come back with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,6 +200,90 @@ pub(crate) async fn refuse_ended(tx: &mut PgConnection, idp: &IdpSession<'_>) ->
     } else {
         Ok(())
     }
+}
+
+/// The scopes the names of a `scope_map` stand for, in order; `None` where the unit type or
+/// the profile does not exist.
+pub async fn scope_ids(
+    pool: &PgPool,
+    names: &[(&UnitTypeName, Option<&ProfileName>)],
+) -> StorageResult<Vec<Option<Scope>>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let unit_types: Vec<String> = names.iter().map(|(u, _)| u.to_string()).collect();
+    // Profile names are never empty, so an empty one stands for the whole unit type.
+    let profiles: Vec<String> = names
+        .iter()
+        .map(|(_, p)| p.map(ToString::to_string).unwrap_or_default())
+        .collect();
+    let rows = sqlx::query!(
+        r#"SELECT u.id AS "unit_type: Option<UnitTypeId>", p.id AS "profile: Option<ProfileId>",
+                  w.profile <> '' AS "narrowed!"
+           FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w(unit_type, profile, n)
+           LEFT JOIN unit_types u ON u.name = w.unit_type
+           LEFT JOIN profiles p ON p.unit_type_id = u.id AND p.name = w.profile
+           ORDER BY w.n"#,
+        &unit_types,
+        &profiles,
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let unit_type_id = r.unit_type?;
+            let found = !r.narrowed || r.profile.is_some();
+            found.then_some(Scope {
+                unit_type_id,
+                profile_id: r.profile,
+            })
+        })
+        .collect())
+}
+
+/// Makes the permissions of a user who is still linked to `identity` exactly `scopes`, which
+/// holds no scope twice. Writes only on a change, and returns whether there was one.
+pub async fn set_scopes(
+    pool: &PgPool,
+    user: UserId,
+    identity: &OidcIdentity,
+    scopes: &[Scope],
+) -> StorageResult<bool> {
+    let current = users::scopes(pool, user).await?;
+    if current.len() == scopes.len() && current.iter().all(|(_, s)| scopes.contains(s)) {
+        return Ok(false);
+    }
+    let mut tx = pool.begin().await?;
+    // The lock also makes concurrent changes of this user's scopes take turns.
+    let linked = sqlx::query_scalar!(
+        "SELECT id FROM users WHERE id = $1 AND oidc_issuer = $2 AND oidc_subject = $3
+         FOR UPDATE",
+        user as UserId,
+        identity.issuer.as_str(),
+        identity.subject.as_str(),
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .is_some();
+    if !linked {
+        return Ok(false);
+    }
+    sqlx::query!("DELETE FROM permissions WHERE user_id = $1", user as UserId)
+        .execute(&mut *tx)
+        .await?;
+    for scope in scopes {
+        sqlx::query!(
+            "INSERT INTO permissions (user_id, unit_type_id, profile_id) VALUES ($1, $2, $3)",
+            user as UserId,
+            scope.unit_type_id as UnitTypeId,
+            scope.profile_id as Option<ProfileId>,
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// The user linked to `identity`.

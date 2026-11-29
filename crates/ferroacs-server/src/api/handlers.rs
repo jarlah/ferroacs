@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 use super::{ApiError, ApiResult, Auth, MAX_TOKEN_DAYS, new_password_hash};
 use crate::app::AppState;
 use crate::oidc::OidcConfig;
+use crate::oidc::config::ScopeMapping;
 
 type S = State<AppState>;
 
@@ -125,8 +126,25 @@ async fn ut_update(
     Json(n): Json<NewUnitType>,
 ) -> ApiResult<Value> {
     auth.write(UnitTypeId(id), None)?;
+    let old = unit_types::get(&st.pool, UnitTypeId(id)).await?;
     unit_types::update(&st.pool, UnitTypeId(id), &n).await?;
+    if old.name != n.name {
+        warn_renamed(
+            &st,
+            |m| m.unit_type == old.name,
+            "unit type",
+            old.name.as_str(),
+        );
+    }
     ok()
+}
+
+/// A `scope_map` names unit types and profiles, so renaming one it names breaks the entry.
+fn warn_renamed(st: &AppState, refers: impl Fn(&ScopeMapping) -> bool, what: &str, old_name: &str) {
+    let Some(oidc) = &st.config.oidc else { return };
+    for (provider, _) in oidc.scope_mappings().filter(|(_, m)| refers(m)) {
+        tracing::warn!(%provider, old_name, "renamed a {what} that a scope_map entry refers to; update the configuration");
+    }
 }
 
 #[derive(Deserialize)]
@@ -429,6 +447,12 @@ async fn profile_update(
             .map_err(|e| ApiError::bad(format!("rules: {e}")))?;
     }
     profiles::update(&st.pool, &p).await?;
+    if cur.name != p.name {
+        let unit_type = unit_types::get(&st.pool, cur.unit_type_id).await?.name;
+        let refers =
+            |m: &ScopeMapping| m.unit_type == unit_type && m.profile.as_ref() == Some(&cur.name);
+        warn_renamed(&st, refers, "profile", cur.name.as_str());
+    }
     ok()
 }
 
@@ -1324,9 +1348,18 @@ async fn perm_add(
     Json(s): Json<Scope>,
 ) -> ApiResult<Value> {
     auth.require_admin()?;
-    Ok(Json(
-        json!({ "id": users::add_scope(&st.pool, UserId(id), s).await? }),
-    ))
+    let managed = scope_managing_issuers(&st);
+    let id = users::add_scope(&st.pool, UserId(id), s, &managed).await?;
+    Ok(Json(json!({ "id": id })))
+}
+
+/// The issuers whose `scope_map` decides the scopes of their users.
+fn scope_managing_issuers(st: &AppState) -> Vec<String> {
+    st.config
+        .oidc
+        .as_ref()
+        .map(OidcConfig::scope_managing_issuers)
+        .unwrap_or_default()
 }
 
 async fn perm_delete(
@@ -1335,7 +1368,7 @@ async fn perm_delete(
     Path((_, pid)): Path<(i64, i64)>,
 ) -> ApiResult<Value> {
     auth.require_admin()?;
-    users::delete_scope(&st.pool, pid).await?;
+    users::delete_scope(&st.pool, pid, &scope_managing_issuers(&st)).await?;
     ok()
 }
 

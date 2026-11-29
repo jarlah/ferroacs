@@ -18,6 +18,7 @@ mod oidc;
 mod oidc_api;
 mod oidc_backchannel;
 mod oidc_flow;
+mod oidc_scopes;
 mod ops;
 mod syslog;
 mod tls;

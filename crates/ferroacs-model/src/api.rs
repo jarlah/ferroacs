@@ -428,6 +428,9 @@ pub struct ProviderInfo {
     pub id: ProviderId,
     pub display_name: String,
     pub issuer: String,
+    /// The provider's `scope_map` decides the scopes of its users, who cannot be given any
+    /// here.
+    pub manages_scopes: bool,
 }
 
 /// `GET /api/v1/auth/config`: what a client needs to know before it can sign in.
