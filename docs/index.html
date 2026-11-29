@@ -3,11 +3,62 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ferroacs — Modern Open-Source TR-069 (CWMP) &amp; TR-369 (USP) ACS in Rust</title>
+  <title>ferroacs — Open-Source TR-069 &amp; TR-369 ACS in Rust</title>
   <meta name="description" content="Single-binary, stateless Auto Configuration Server for TR-069 (CWMP) and TR-369 (USP) devices written in Rust, backed only by PostgreSQL + TimescaleDB.">
-  <meta property="og:title" content="ferroacs — TR-069 &amp; TR-369 Auto Configuration Server in Rust">
+  <link rel="canonical" href="https://ferroacs.com/">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="ferroacs">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:url" content="https://ferroacs.com/">
+  <meta property="og:title" content="ferroacs — Open-Source TR-069 &amp; TR-369 ACS in Rust">
   <meta property="og:description" content="One stateless Rust binary + PostgreSQL/TimescaleDB. 3,322 sessions/s, 2.7 ms p50 burst latency, full CWMP &amp; USP support.">
-  <meta property="og:image" content="screenshots/dashboard-desktop-light.png">
+  <meta property="og:image" content="https://ferroacs.com/assets/og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="ferroacs: open-source TR-069 and TR-369 Auto Configuration Server in Rust, shown with its fleet dashboard">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="ferroacs — Open-Source TR-069 &amp; TR-369 ACS in Rust">
+  <meta name="twitter:description" content="One stateless Rust binary + PostgreSQL/TimescaleDB. 3,322 sessions/s, 2.7 ms p50 burst latency, full CWMP &amp; USP support.">
+  <meta name="twitter:image" content="https://ferroacs.com/assets/og-image.png">
+  <meta name="twitter:image:alt" content="ferroacs: open-source TR-069 and TR-369 Auto Configuration Server in Rust, shown with its fleet dashboard">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://ferroacs.com/#website",
+        "name": "ferroacs",
+        "url": "https://ferroacs.com/",
+        "inLanguage": "en"
+      },
+      {
+        "@type": "SoftwareSourceCode",
+        "@id": "https://ferroacs.com/#source",
+        "name": "ferroacs",
+        "description": "Single-binary, stateless Auto Configuration Server for TR-069 (CWMP) and TR-369 (USP) devices written in Rust, backed only by PostgreSQL + TimescaleDB.",
+        "url": "https://ferroacs.com/",
+        "codeRepository": "https://github.com/jarlah/ferroacs",
+        "programmingLanguage": "Rust",
+        "runtimePlatform": "Linux",
+        "license": [
+          "https://spdx.org/licenses/MIT.html",
+          "https://spdx.org/licenses/Apache-2.0.html"
+        ],
+        "author": {
+          "@type": "Person",
+          "name": "Jarl André Hübenthal",
+          "url": "https://github.com/jarlah"
+        }
+      }
+    ]
+  }
+  </script>
+
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="assets/style.css">
 </head>
@@ -87,7 +138,7 @@
             <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
             <span class="browser-url">https://acs.example.com/ — ferroacs fleet dashboard</span>
           </div>
-          <img id="hero-screenshot" src="screenshots/dashboard-desktop-light.png" alt="ferroacs fleet dashboard showing devices, provisioning session outcomes, software version distribution, and syslog severity charts">
+          <img id="hero-screenshot" src="screenshots/dashboard-desktop-light.png" width="1440" height="900" alt="ferroacs fleet dashboard showing devices, provisioning session outcomes, software version distribution, and syslog severity charts">
         </div>
       </div>
     </section>
@@ -273,84 +324,84 @@
 
         <div class="gallery-grid">
           <figure class="shot-card" data-category="fleet">
-            <img loading="lazy" src="screenshots/dashboard-desktop-dark.png" alt="Fleet dashboard in dark theme">
+            <img loading="lazy" src="screenshots/dashboard-desktop-dark.png" width="1440" height="900" alt="Fleet dashboard in dark theme">
             <figcaption>
               <strong>Fleet Dashboard (Dark)</strong>
               <span>24 h session outcomes, software versions &amp; syslog breakdown.</span>
             </figcaption>
           </figure>
           <figure class="shot-card" data-category="fleet">
-            <img loading="lazy" src="screenshots/devices-desktop-light.png" alt="Devices fleet table with instant search">
+            <img loading="lazy" src="screenshots/devices-desktop-light.png" width="1440" height="900" alt="Devices fleet table with instant search">
             <figcaption>
               <strong>Devices Explorer</strong>
               <span>Filter by ID, serial, IP, or unit type across TR-069 &amp; TR-369.</span>
             </figcaption>
           </figure>
           <figure class="shot-card" data-category="commands">
-            <img loading="lazy" src="screenshots/device-commands-desktop-light.png" alt="Device Commands tab for running TR-069 and TR-369 RPCs">
+            <img loading="lazy" src="screenshots/device-commands-desktop-light.png" width="1440" height="900" alt="Device Commands tab for running TR-069 and TR-369 RPCs">
             <figcaption>
               <strong>On-Demand Commands Tab</strong>
               <span>Execute AddObject, Upload, Attributes, USP Operate &amp; view JSON results.</span>
             </figcaption>
           </figure>
           <figure class="shot-card" data-category="commands">
-            <img loading="lazy" src="screenshots/device-commands-desktop-dark.png" alt="Device Commands tab in dark theme">
+            <img loading="lazy" src="screenshots/device-commands-desktop-dark.png" width="1440" height="900" alt="Device Commands tab in dark theme">
             <figcaption>
               <strong>Device Commands (Dark)</strong>
               <span>Protocol-aware controls with live status badges and history.</span>
             </figcaption>
           </figure>
           <figure class="shot-card" data-category="commands">
-            <img loading="lazy" src="screenshots/device-desktop-light.png" alt="Device overview showing status, parameters, and management actions">
+            <img loading="lazy" src="screenshots/device-desktop-light.png" width="1440" height="900" alt="Device overview showing status, parameters, and management actions">
             <figcaption>
               <strong>Device Detail &amp; Actions</strong>
               <span>Kick, ReadAll, Reboot, Factory Reset, Profile move &amp; Overrides.</span>
             </figcaption>
           </figure>
           <figure class="shot-card" data-category="jobs">
-            <img loading="lazy" src="screenshots/job-desktop-light.png" alt="Staged firmware rollout job progress">
+            <img loading="lazy" src="screenshots/job-desktop-light.png" width="1440" height="900" alt="Staged firmware rollout job progress">
             <figcaption>
               <strong>Staged Firmware Rollout</strong>
               <span>Canary percentage stages, soak timers, stop rules &amp; device statuses.</span>
             </figcaption>
           </figure>
           <figure class="shot-card" data-category="jobs">
-            <img loading="lazy" src="screenshots/new-job-config-desktop-light.png" alt="New configuration job wizard with schema-validated editor">
+            <img loading="lazy" src="screenshots/new-job-config-desktop-light.png" width="1440" height="900" alt="New configuration job wizard with schema-validated editor">
             <figcaption>
               <strong>Schema-Validated Job Wizard</strong>
               <span>Validates parameter types and constraints before creating a rollout.</span>
             </figcaption>
           </figure>
           <figure class="shot-card" data-category="jobs">
-            <img loading="lazy" src="screenshots/groups-builder-desktop-light.png" alt="Hierarchical group condition builder">
+            <img loading="lazy" src="screenshots/groups-builder-desktop-light.png" width="1440" height="900" alt="Hierarchical group condition builder">
             <figcaption>
               <strong>Group Filter Builder</strong>
               <span>Typed conditions compiled directly to PostgreSQL JSONPath.</span>
             </figcaption>
           </figure>
           <figure class="shot-card" data-category="ops">
-            <img loading="lazy" src="screenshots/profile-desktop-light.png" alt="Profile editor with provisioning rules DSL and service windows">
+            <img loading="lazy" src="screenshots/profile-desktop-light.png" width="1440" height="900" alt="Profile editor with provisioning rules DSL and service windows">
             <figcaption>
               <strong>Profile Rules &amp; Service Windows</strong>
               <span>Type-checked provisioning rules DSL with weekly regular/disruptive windows.</span>
             </figcaption>
           </figure>
           <figure class="shot-card" data-category="ops">
-            <img loading="lazy" src="screenshots/reports-desktop-dark.png" alt="Multi-day TimescaleDB reports">
+            <img loading="lazy" src="screenshots/reports-desktop-dark.png" width="1440" height="900" alt="Multi-day TimescaleDB reports">
             <figcaption>
               <strong>TimescaleDB Reports</strong>
               <span>24 h, 7-day, and 30-day provisioning &amp; syslog analytics.</span>
             </figcaption>
           </figure>
           <figure class="shot-card" data-category="ops">
-            <img loading="lazy" src="screenshots/cluster-tablet-dark.png" alt="Cluster health view showing live nodes">
+            <img loading="lazy" src="screenshots/cluster-tablet-dark.png" width="820" height="1180" alt="Cluster health view showing live nodes">
             <figcaption>
               <strong>Cluster Health (Tablet)</strong>
               <span>Live heartbeats from every stateless ferroacs node.</span>
             </figcaption>
           </figure>
           <figure class="shot-card" data-category="fleet">
-            <img loading="lazy" src="screenshots/dashboard-phone-light.png" alt="Mobile responsive dashboard view">
+            <img loading="lazy" src="screenshots/dashboard-phone-light.png" width="390" height="844" alt="Mobile responsive dashboard view">
             <figcaption>
               <strong>Mobile-First Responsive Layout</strong>
               <span>Full fleet control from phone, tablet, or desktop.</span>

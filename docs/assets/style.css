@@ -68,6 +68,8 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 img, video { max-width: 100%; display: block; }
+/* Keep the aspect ratio of images that declare width and height. */
+img { height: auto; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 code, pre {
@@ -357,6 +359,7 @@ section.alt { background: var(--bg-alt); border-top: 1px solid var(--border); bo
   gap: 20px;
 }
 .shot-card {
+  margin: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
