@@ -1,5 +1,6 @@
 //! Unit types, profiles, groups, jobs (incl. rollout wizard), files, syslog, users, cluster.
 
+use ferroacs_model::api::Token;
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_params_map, use_query_map};
 
@@ -10,11 +11,12 @@ use crate::components::{
     thousands, toaster, view_result,
 };
 use crate::server::{
-    JobRow, JobView, LinkedIdentity, ProfileView, UnitTypeRow, UnitTypeView, UserList, UserView,
-    all_jobs, create_group, create_job, create_profile, create_unit_type, create_user, delete_user,
-    get_job, get_profile, get_unit_type, grant, group_count, job_status, link_identity, nodes,
-    revoke, save_profile, set_profile_param, syslog_search, trigger_releases, unit_types,
-    unlink_identity, user_detail, users,
+    JobRow, JobView, LinkedIdentity, ProfileView, SessionRow, UnitTypeRow, UnitTypeView, UserList,
+    UserView, all_jobs, create_group, create_job, create_profile, create_unit_type, create_user,
+    delete_user, get_job, get_profile, get_unit_type, grant, group_count, job_status,
+    link_identity, nodes, revoke, revoke_access, revoke_session, revoke_sessions, revoke_token,
+    revoke_tokens, save_profile, set_profile_param, syslog_search, trigger_releases, unit_types,
+    unlink_identity, user_detail, user_sessions, user_tokens, users,
 };
 
 fn param_i64(key: &'static str) -> impl Fn() -> i64 + Copy {
@@ -688,6 +690,8 @@ pub fn UserPage() -> impl IntoView {
     let id = param_i64("id");
     let data = Resource::new(id, user_detail);
     let types = Resource::new(|| (), |()| unit_types());
+    let sessions = Resource::new(id, user_sessions);
+    let tokens = Resource::new(id, user_tokens);
     let toast = toaster();
     let navigate = use_navigate();
     view! {
@@ -703,24 +707,133 @@ pub fn UserPage() -> impl IntoView {
                     <div class="page-head">
                         <div><h1>{row.user.username.to_string()}</h1>
                             <div class="sub row">{badge(if admin { "primary" } else { "" }, row.user.role.as_str())}<span>{row.user.full_name.clone()}</span></div></div>
-                        <div class="actions"><ConfirmButton label="Delete" title="Delete user?" message=format!("{} loses access immediately.", row.user.username) class="danger"
+                        <div class="actions"><ConfirmButton label="Revoke all access" title="Revoke all access?" message=format!("Every session of {} is signed out and every API token deleted. They can still sign in again.", row.user.username) class="danger"
+                            on_confirm=move || leptos::task::spawn_local(async move { match revoke_access(uid).await { Ok(true) => to_login(), Ok(false) => { toast.ok("Access revoked"); sessions.refetch(); tokens.refetch(); } Err(e) => toast.error(msg(&e)) } })/>
+                        <ConfirmButton label="Delete" title="Delete user?" message=format!("{} loses access immediately.", row.user.username) class="danger"
                             on_confirm=move || { let navigate = navigate.clone(); leptos::task::spawn_local(async move { match delete_user(uid).await { Ok(()) => { toast.ok("Deleted"); navigate("/users", Default::default()); } Err(e) => toast.error(msg(&e)) } }) }/></div>
                     </div>
                     <div class="card card-body stack" style="margin-bottom:var(--space-4)">
                         <h2>"Identity provider"</h2>
                         {if unlinkable { view! { <p class="small">"No identity provider is configured."</p> }.into_any() } else { view! {
                             {unlinked.then(|| view! { <p class="small">"Not linked to an identity."</p> })}
-                            <IdentityCell user=uid identity=row.identity.clone() providers=providers on_change=move || data.refetch()/> }.into_any() }}
+                            <IdentityCell user=uid identity=row.identity.clone() providers=providers on_change=move || { data.refetch(); sessions.refetch(); tokens.refetch(); }/> }.into_any() }}
                     </div>
-                    <div class="card card-body stack">
+                    <div class="card card-body stack" style="margin-bottom:var(--space-4)">
                         <h2>"Unit types"</h2>
                         {admin.then(|| view! { <p class="small">"Admins see everything, whatever is granted here."</p> })}
                         <ScopesCell user=uid scopes=row.scopes managed=row.scopes_managed unit_types=ts on_change=move || data.refetch()/>
+                    </div>
+                    <div class="card card-body stack" style="margin-bottom:var(--space-4)">
+                        <h2>"Sessions"</h2>
+                        <Transition fallback=|| view! { <Loading rows=2/> }>
+                            {move || view_result(sessions.get(), move |rows| view! { <SessionsTable user=uid rows=rows on_change=move || sessions.refetch()/> })}
+                        </Transition>
+                    </div>
+                    <div class="card card-body stack">
+                        <h2>"API tokens"</h2>
+                        <Transition fallback=|| view! { <Loading rows=2/> }>
+                            {move || view_result(tokens.get(), move |rows| view! { <TokensTable user=uid rows=rows on_change=move || tokens.refetch()/> })}
+                        </Transition>
                     </div>
                 }
             }) }}
         </Transition>
     }
+}
+
+/// A user's UI sessions, with controls to end them.
+#[component]
+fn SessionsTable(
+    user: i64,
+    rows: Vec<SessionRow>,
+    on_change: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let toast = toaster();
+    // What to do after revoking: `true` means the viewer's own session ended.
+    let done = move |result: Result<bool, ServerFnError>| match result {
+        Ok(true) => to_login(),
+        Ok(false) => {
+            toast.ok("Revoked");
+            on_change();
+        }
+        Err(e) => toast.error(msg(&e)),
+    };
+    if rows.is_empty() {
+        return view! { <p class="small">"No active sessions."</p> }.into_any();
+    }
+    let own = rows.iter().any(|r| r.current);
+    let all = if own {
+        "Every session of this user is signed out, including yours. API tokens keep working."
+    } else {
+        "Every session of this user is signed out. API tokens keep working."
+    };
+    view! {
+        <div class="table-wrap"><table class="table cards">
+            <thead><tr><th>"Signed in"</th><th>"Last seen"</th><th>"Expires"</th><th>"IdP session"</th><th></th></tr></thead>
+            <tbody>{rows.into_iter().map(|SessionRow { session: s, current }| {
+                let id_hash = StoredValue::new(s.id_hash);
+                let message = if current { "This is your own session: you will be signed out." } else { "Whoever uses this session is signed out." };
+                view! { <tr>
+                    <td data-label="Signed in">{fmt_time(s.created_at)}" "{current.then(|| badge("primary", "this session"))}</td>
+                    <td data-label="Last seen">{ago(s.last_seen_at)}</td>
+                    <td data-label="Expires">{fmt_time(s.expires_at)}</td>
+                    <td data-label="IdP session" class="wrap"><span class="small mono">{s.oidc_sid.unwrap_or_else(|| "-".into())}</span></td>
+                    <td><ConfirmButton label="Revoke" title="Revoke session?" message=message.to_owned() class="sm danger"
+                        on_confirm=move || { let id = id_hash.get_value(); leptos::task::spawn_local(async move { done(revoke_session(user, id).await) }) }/></td>
+                </tr> }
+            }).collect_view()}</tbody>
+        </table></div>
+        <div class="row"><ConfirmButton label="Revoke all" title="Revoke all sessions?" message=all.to_owned() class="sm danger"
+            on_confirm=move || leptos::task::spawn_local(async move { done(revoke_sessions(user).await) })/></div>
+    }
+    .into_any()
+}
+
+/// A user's API tokens, with controls to delete them.
+#[component]
+fn TokensTable(
+    user: i64,
+    rows: Vec<Token>,
+    on_change: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let toast = toaster();
+    let done = move |result: Result<(), ServerFnError>| match result {
+        Ok(()) => {
+            toast.ok("Revoked");
+            on_change();
+        }
+        Err(e) => toast.error(msg(&e)),
+    };
+    if rows.is_empty() {
+        return view! { <p class="small">"No API tokens."</p> }.into_any();
+    }
+    view! {
+        <div class="table-wrap"><table class="table cards">
+            <thead><tr><th>"Name"</th><th>"Created"</th><th>"Last used"</th><th>"Expires"</th><th></th></tr></thead>
+            <tbody>{rows.into_iter().map(|t| {
+                let id = t.id;
+                // A password login goes by what it is: its name says no more.
+                let (name, message) = if t.password_login {
+                    let message = "Whoever signed in this way is signed out.".to_owned();
+                    (badge("", "password login").into_any(), message)
+                } else {
+                    let message = format!("Whatever uses the token {} is refused from now on.", t.name);
+                    (t.name.into_any(), message)
+                };
+                view! { <tr>
+                    <td data-label="Name" class="wrap">{name}</td>
+                    <td data-label="Created">{fmt_time(t.created_at)}</td>
+                    <td data-label="Last used">{ago(t.last_used_at)}</td>
+                    <td data-label="Expires">{t.expires_at.map_or_else(|| "never".into(), fmt_time)}</td>
+                    <td><ConfirmButton label="Revoke" title="Revoke token?" message=message class="sm danger"
+                        on_confirm=move || leptos::task::spawn_local(async move { done(revoke_token(user, id).await) })/></td>
+                </tr> }
+            }).collect_view()}</tbody>
+        </table></div>
+        <div class="row"><ConfirmButton label="Revoke all" title="Revoke all tokens?" message="Every API token of this user is deleted, including those of password logins.".to_owned() class="sm danger"
+            on_confirm=move || leptos::task::spawn_local(async move { done(revoke_tokens(user).await) })/></div>
+    }
+    .into_any()
 }
 
 /// Reloads onto the sign-in page, for when an action ended the viewer's own session.

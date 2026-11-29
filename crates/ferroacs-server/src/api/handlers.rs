@@ -1372,6 +1372,97 @@ async fn perm_delete(
     ok()
 }
 
+async fn user_sessions(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<Vec<users::UiSession>> {
+    auth.require_admin()?;
+    let user = users::get(&st.pool, UserId(id)).await?;
+    Ok(Json(users::sessions(&st.pool, user.id).await?))
+}
+
+async fn user_session_delete(
+    State(st): S,
+    auth: Auth,
+    Path((id, id_hash)): Path<(i64, String)>,
+) -> ApiResult<Value> {
+    auth.require_admin()?;
+    end_session(&st, &auth, UserId(id), &id_hash).await
+}
+
+async fn user_sessions_delete(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    auth.require_admin()?;
+    end_sessions(&st, &auth, UserId(id)).await
+}
+
+/// The caller's own UI sessions.
+async fn session_list(State(st): S, auth: Auth) -> ApiResult<Vec<users::UiSession>> {
+    Ok(Json(users::sessions(&st.pool, auth.user.id).await?))
+}
+
+async fn session_delete(State(st): S, auth: Auth, Path(id_hash): Path<String>) -> ApiResult<Value> {
+    end_session(&st, &auth, auth.user.id, &id_hash).await
+}
+
+async fn sessions_delete(State(st): S, auth: Auth) -> ApiResult<Value> {
+    end_sessions(&st, &auth, auth.user.id).await
+}
+
+async fn end_session(st: &AppState, auth: &Auth, user: UserId, id_hash: &str) -> ApiResult<Value> {
+    users::revoke_session(&st.pool, user, id_hash).await?;
+    tracing::info!(user_id = %user, by = %auth.user.username, "UI session revoked");
+    ok()
+}
+
+async fn end_sessions(st: &AppState, auth: &Auth, user: UserId) -> ApiResult<Value> {
+    let revoked = users::revoke_sessions(&st.pool, user).await?;
+    tracing::info!(user_id = %user, by = %auth.user.username, revoked, "UI sessions revoked");
+    Ok(Json(json!({ "ok": true, "revoked": revoked })))
+}
+
+async fn user_tokens(
+    State(st): S,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<Vec<users::Token>> {
+    auth.require_admin()?;
+    let user = users::get(&st.pool, UserId(id)).await?;
+    Ok(Json(users::tokens(&st.pool, user.id).await?))
+}
+
+async fn user_token_delete(
+    State(st): S,
+    auth: Auth,
+    Path((id, token)): Path<(i64, i64)>,
+) -> ApiResult<Value> {
+    auth.require_admin()?;
+    users::delete_token(&st.pool, UserId(id), token).await?;
+    tracing::info!(user_id = id, by = %auth.user.username, token_id = token, "API token revoked");
+    ok()
+}
+
+async fn user_tokens_delete(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    auth.require_admin()?;
+    let revoked = users::revoke_tokens(&st.pool, UserId(id)).await?;
+    tracing::info!(user_id = id, by = %auth.user.username, revoked, "API tokens revoked");
+    Ok(Json(json!({ "ok": true, "revoked": revoked })))
+}
+
+/// Ends every session and token of a user at once.
+async fn user_revoke_access(State(st): S, auth: Auth, Path(id): Path<i64>) -> ApiResult<Value> {
+    auth.require_admin()?;
+    let revoked = users::revoke_access(&st.pool, UserId(id)).await?;
+    tracing::info!(
+        user_id = id,
+        by = %auth.user.username,
+        sessions_revoked = revoked.sessions,
+        tokens_revoked = revoked.api_tokens,
+        "access revoked"
+    );
+    Ok(Json(json!({ "ok": true, "revoked": revoked })))
+}
+
 #[derive(Deserialize)]
 struct TokenInput {
     name: String,
@@ -1628,6 +1719,22 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/users/{id}/permissions", get(perm_list).post(perm_add))
         .route("/users/{id}/permissions/{pid}", delete(perm_delete))
+        .route(
+            "/users/{id}/sessions",
+            get(user_sessions).delete(user_sessions_delete),
+        )
+        .route(
+            "/users/{id}/sessions/{id_hash}",
+            delete(user_session_delete),
+        )
+        .route(
+            "/users/{id}/tokens",
+            get(user_tokens).delete(user_tokens_delete),
+        )
+        .route("/users/{id}/tokens/{token}", delete(user_token_delete))
+        .route("/users/{id}/revoke-access", post(user_revoke_access))
+        .route("/sessions", get(session_list).delete(sessions_delete))
+        .route("/sessions/{id_hash}", delete(session_delete))
         .route("/tokens", get(token_list).post(token_create))
         .route("/tokens/{id}", delete(token_delete))
 }

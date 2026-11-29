@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, user_id AS \"user_id: UserId\", name, created_at, last_used_at, expires_at FROM api_tokens WHERE user_id = $1 ORDER BY id",
+  "query": "SELECT id, user_id AS \"user_id: UserId\", name, password_login, created_at, last_used_at, expires_at\n           FROM api_tokens WHERE user_id = $1 ORDER BY id",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,17 @@
       },
       {
         "ordinal": 3,
+        "name": "password_login",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "password_login"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "last_used_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -80,9 +91,10 @@
       false,
       false,
       false,
+      false,
       true,
       true
     ]
   },
-  "hash": "c721cc97174c5bc15cf56ea946395d2f3ec1def4f1f2d99fb3ccdf7a552a8e2d"
+  "hash": "7635cbc8efe0fed8132b4b27b20574e56578216348c049dd40718b8922b19728"
 }

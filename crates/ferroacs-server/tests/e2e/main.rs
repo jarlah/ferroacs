@@ -20,6 +20,7 @@ mod oidc_backchannel;
 mod oidc_flow;
 mod oidc_scopes;
 mod ops;
+mod sessions;
 mod syslog;
 mod tls;
 mod usp;

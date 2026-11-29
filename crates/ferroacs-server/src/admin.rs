@@ -8,6 +8,7 @@ use ferroacs_model::ids::{OidcSubject, ProviderId, Username};
 use ferroacs_storage::users::{self, Authority, NewUser, OidcIdentity, Revoked, Role, User};
 use sqlx::PgPool;
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use crate::api::MAX_TOKEN_DAYS;
 use crate::config::Config;
@@ -61,6 +62,28 @@ pub enum UserCommand {
     },
     /// List users.
     List,
+    /// List a user's UI sessions, or end them all.
+    Sessions {
+        #[arg(long)]
+        username: Username,
+        /// End every one of them. API tokens are left alone.
+        #[arg(long)]
+        revoke_all: bool,
+    },
+    /// List a user's API tokens, or delete them all.
+    Tokens {
+        #[arg(long)]
+        username: Username,
+        /// Delete every one of them. UI sessions are left alone.
+        #[arg(long)]
+        revoke_all: bool,
+    },
+    /// End all of a user's UI sessions and delete all their API tokens, at once. They can
+    /// still sign in again.
+    RevokeAccess {
+        #[arg(long)]
+        username: Username,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -207,6 +230,46 @@ async fn user(config: &Config, pool: &PgPool, command: UserCommand) -> anyhow::R
             Ok(out)
         }
         UserCommand::List => list(config, pool).await,
+        UserCommand::Sessions {
+            username,
+            revoke_all,
+        } => {
+            let user = find(pool, &username).await?;
+            if revoke_all {
+                let revoked = users::revoke_sessions(pool, user.id).await?;
+                tracing::info!(user = %username, revoked, "UI sessions revoked");
+                Ok(format!("revoked {revoked} sessions of {username}"))
+            } else {
+                sessions(pool, &user).await
+            }
+        }
+        UserCommand::Tokens {
+            username,
+            revoke_all,
+        } => {
+            let user = find(pool, &username).await?;
+            if revoke_all {
+                let revoked = users::revoke_tokens(pool, user.id).await?;
+                tracing::info!(user = %username, revoked, "API tokens revoked");
+                Ok(format!("revoked {revoked} API tokens of {username}"))
+            } else {
+                tokens(pool, &user).await
+            }
+        }
+        UserCommand::RevokeAccess { username } => {
+            let user = find(pool, &username).await?;
+            let revoked = users::revoke_access(pool, user.id).await?;
+            tracing::info!(
+                user = %username,
+                sessions_revoked = revoked.sessions,
+                tokens_revoked = revoked.api_tokens,
+                "access revoked"
+            );
+            Ok(format!(
+                "revoked {} sessions and {} API tokens of {username}",
+                revoked.sessions, revoked.api_tokens
+            ))
+        }
     }
 }
 
@@ -228,8 +291,7 @@ async fn list(config: &Config, pool: &PgPool) -> anyhow::Result<String> {
         .as_ref()
         .map(crate::oidc::OidcConfig::provider_infos)
         .unwrap_or_default();
-    let header = ["ID", "USERNAME", "ROLE", "PROVIDER", "SUBJECT", "FULL NAME"].map(String::from);
-    let mut rows = vec![header];
+    let mut rows = Vec::new();
     for (user, identity) in users::list_with_identities(pool).await? {
         // An issuer no provider is configured for is shown as it is.
         let (provider, subject) = identity.map_or_else(
@@ -251,7 +313,76 @@ async fn list(config: &Config, pool: &PgPool) -> anyhow::Result<String> {
             user.full_name,
         ]);
     }
-    let mut widths = [0; 6];
+    Ok(table(
+        ["ID", "USERNAME", "ROLE", "PROVIDER", "SUBJECT", "FULL NAME"],
+        rows,
+    ))
+}
+
+async fn sessions(pool: &PgPool, user: &User) -> anyhow::Result<String> {
+    let mut rows = Vec::new();
+    for s in users::sessions(pool, user.id).await? {
+        rows.push([
+            timestamp(s.created_at)?,
+            s.last_seen_at
+                .map(timestamp)
+                .transpose()?
+                .unwrap_or_else(|| "-".into()),
+            timestamp(s.expires_at)?,
+            s.oidc_sid.unwrap_or_else(|| "-".into()),
+        ]);
+    }
+    if rows.is_empty() {
+        return Ok(format!("{} has no UI sessions", user.username));
+    }
+    Ok(table(
+        ["CREATED", "LAST SEEN", "EXPIRES", "IDP SESSION"],
+        rows,
+    ))
+}
+
+async fn tokens(pool: &PgPool, user: &User) -> anyhow::Result<String> {
+    let optional = |t: Option<OffsetDateTime>, none: &str| {
+        t.map(timestamp)
+            .transpose()
+            .map(|t| t.unwrap_or_else(|| none.into()))
+    };
+    let mut rows = Vec::new();
+    for t in users::tokens(pool, user.id).await? {
+        let kind = if t.password_login {
+            "password login"
+        } else {
+            "API token"
+        };
+        rows.push([
+            t.id.to_string(),
+            t.name,
+            kind.into(),
+            timestamp(t.created_at)?,
+            optional(t.last_used_at, "-")?,
+            optional(t.expires_at, "never")?,
+        ]);
+    }
+    if rows.is_empty() {
+        return Ok(format!("{} has no API tokens", user.username));
+    }
+    Ok(table(
+        ["ID", "NAME", "KIND", "CREATED", "LAST USED", "EXPIRES"],
+        rows,
+    ))
+}
+
+/// RFC 3339, to the second.
+fn timestamp(t: OffsetDateTime) -> anyhow::Result<String> {
+    Ok(t.replace_nanosecond(0)?.format(&Rfc3339)?)
+}
+
+/// Columns as wide as their widest cell, under `header`.
+fn table<const N: usize>(header: [&str; N], rows: Vec<[String; N]>) -> String {
+    let rows: Vec<[String; N]> = std::iter::once(header.map(String::from))
+        .chain(rows)
+        .collect();
+    let mut widths = [0; N];
     for row in &rows {
         for (w, cell) in widths.iter_mut().zip(row) {
             *w = (*w).max(cell.chars().count());
@@ -265,7 +396,7 @@ async fn list(config: &Config, pool: &PgPool) -> anyhow::Result<String> {
         }
         let _ = writeln!(out, "{}", line.trim_end());
     }
-    Ok(out.trim_end().to_owned())
+    out.trim_end().to_owned()
 }
 
 #[cfg(test)]

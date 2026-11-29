@@ -3,7 +3,8 @@
 
 use ferroacs_model::api::{
     Count, DashboardStats, Detail, DeviceCommand, DeviceSummary, FileMeta, Group, Heartbeat, Job,
-    JobDevice, Profile, Release, Row, SeriesPoint, SyslogEvent, Trigger, UnitType, User,
+    JobDevice, Profile, Release, Row, SeriesPoint, SyslogEvent, Token, Trigger, UiSession,
+    UnitType, User,
 };
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,11 @@ mod ssr {
 
     /// The pool and the logged-in principal, or an "unauthenticated" error.
     pub async fn auth() -> Result<(sqlx::PgPool, Principal), ServerFnError> {
+        auth_session().await.map(|(pool, p, _)| (pool, p))
+    }
+
+    /// [`auth`], with the hash that names the caller's session.
+    pub async fn auth_session() -> Result<(sqlx::PgPool, Principal, String), ServerFnError> {
         // Context is read before the first await: it is gone afterwards during server
         // rendering.
         let ctx = expect_context::<super::Ctx>();
@@ -83,7 +89,7 @@ mod ssr {
             .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
         let user = users::get(&pool, id).await.map_err(err)?;
         let p = users::principal(&pool, user).await.map_err(err)?;
-        Ok((pool, p))
+        Ok((pool, p, users::sha256_hex(&secret)))
     }
 
     pub fn deny() -> ServerFnError {
@@ -92,7 +98,7 @@ mod ssr {
 }
 
 #[cfg(feature = "ssr")]
-use ssr::{auth, deny, err};
+use ssr::{auth, auth_session, deny, err};
 
 const P: &str = "/ui-fn";
 
@@ -1117,6 +1123,106 @@ pub async fn delete_user(id: i64) -> Result<(), ServerFnError> {
     ferroacs_storage::users::delete(&pool, ferroacs_model::ids::UserId(id))
         .await
         .map_err(err)
+}
+
+/// A session of a user, as their page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRow {
+    pub session: UiSession,
+    /// The session the page is being viewed with.
+    pub current: bool,
+}
+
+#[server(prefix = "/ui-fn")]
+pub async fn user_sessions(user: i64) -> Result<Vec<SessionRow>, ServerFnError> {
+    let (pool, p, own) = auth_session().await?;
+    if !p.is_admin() {
+        return Err(deny());
+    }
+    let sessions = ferroacs_storage::users::sessions(&pool, ferroacs_model::ids::UserId(user))
+        .await
+        .map_err(err)?;
+    Ok(sessions
+        .into_iter()
+        .map(|session| SessionRow {
+            current: session.id_hash == own,
+            session,
+        })
+        .collect())
+}
+
+/// Ends one session of a user. Returns whether it was the caller's own.
+#[server(prefix = "/ui-fn")]
+pub async fn revoke_session(user: i64, id_hash: String) -> Result<bool, ServerFnError> {
+    let (pool, p, own) = auth_session().await?;
+    if !p.is_admin() {
+        return Err(deny());
+    }
+    ferroacs_storage::users::revoke_session(&pool, ferroacs_model::ids::UserId(user), &id_hash)
+        .await
+        .map_err(err)?;
+    Ok(id_hash == own)
+}
+
+/// Ends every session of a user. Returns whether that included the caller's own.
+#[server(prefix = "/ui-fn")]
+pub async fn revoke_sessions(user: i64) -> Result<bool, ServerFnError> {
+    let (pool, p) = auth().await?;
+    if !p.is_admin() {
+        return Err(deny());
+    }
+    ferroacs_storage::users::revoke_sessions(&pool, ferroacs_model::ids::UserId(user))
+        .await
+        .map_err(err)?;
+    Ok(p.user.id.get() == user)
+}
+
+#[server(prefix = "/ui-fn")]
+pub async fn user_tokens(user: i64) -> Result<Vec<Token>, ServerFnError> {
+    let (pool, p) = auth().await?;
+    if !p.is_admin() {
+        return Err(deny());
+    }
+    ferroacs_storage::users::tokens(&pool, ferroacs_model::ids::UserId(user))
+        .await
+        .map_err(err)
+}
+
+#[server(prefix = "/ui-fn")]
+pub async fn revoke_token(user: i64, token: i64) -> Result<(), ServerFnError> {
+    let (pool, p) = auth().await?;
+    if !p.is_admin() {
+        return Err(deny());
+    }
+    ferroacs_storage::users::delete_token(&pool, ferroacs_model::ids::UserId(user), token)
+        .await
+        .map_err(err)
+}
+
+#[server(prefix = "/ui-fn")]
+pub async fn revoke_tokens(user: i64) -> Result<(), ServerFnError> {
+    let (pool, p) = auth().await?;
+    if !p.is_admin() {
+        return Err(deny());
+    }
+    ferroacs_storage::users::revoke_tokens(&pool, ferroacs_model::ids::UserId(user))
+        .await
+        .map_err(err)?;
+    Ok(())
+}
+
+/// Ends every session and token of a user at once. Returns whether that included the caller's
+/// own session.
+#[server(prefix = "/ui-fn")]
+pub async fn revoke_access(user: i64) -> Result<bool, ServerFnError> {
+    let (pool, p) = auth().await?;
+    if !p.is_admin() {
+        return Err(deny());
+    }
+    ferroacs_storage::users::revoke_access(&pool, ferroacs_model::ids::UserId(user))
+        .await
+        .map_err(err)?;
+    Ok(p.user.id.get() == user)
 }
 
 #[server(prefix = "/ui-fn")]

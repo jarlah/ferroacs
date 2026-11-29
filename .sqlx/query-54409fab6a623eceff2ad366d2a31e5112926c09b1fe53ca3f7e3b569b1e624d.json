@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ui_sessions\n         WHERE user_id = $1 AND expires_at > now() AND ($2::text IS NULL OR id_hash = $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "54409fab6a623eceff2ad366d2a31e5112926c09b1fe53ca3f7e3b569b1e624d"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ui_sessions SET last_seen_at = now() WHERE id_hash = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2578480d9e72e6bc59290c542af8f554708e30ee65b66f8fffefe55f160b99a1"
+}

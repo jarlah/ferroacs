@@ -148,5 +148,6 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # The dependencies as CI cached them on the default branch. Nothing is written: no
+          # other run could read what a tag caches.
+          cache-from: type=gha,scope=docker-deps
