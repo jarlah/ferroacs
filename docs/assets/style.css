@@ -357,6 +357,7 @@ section.alt { background: var(--bg-alt); border-top: 1px solid var(--border); bo
   gap: 20px;
 }
 .shot-card {
+  margin: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
