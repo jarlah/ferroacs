@@ -14,6 +14,8 @@ pub struct Ctx {
     pub pool: sqlx::PgPool,
     /// Add `Secure` to session cookies (served over HTTPS).
     pub secure_cookies: bool,
+    /// Configured OIDC providers, in file order; empty without `[oidc]`.
+    pub providers: std::sync::Arc<[ferroacs_model::api::ProviderInfo]>,
 }
 
 #[cfg(feature = "ssr")]
@@ -84,11 +86,15 @@ pub async fn login(username: String, password: String) -> Result<User, ServerFnE
         .await
         .map_err(err)?
         .ok_or_else(bad)?;
-    let ok = PasswordHash::new(&hash).is_ok_and(|h| {
-        argon2::Argon2::default()
-            .verify_password(password.as_bytes(), &h)
-            .is_ok()
-    });
+    // A user without a password never matches.
+    let ok = hash
+        .as_deref()
+        .and_then(|h| PasswordHash::new(h).ok())
+        .is_some_and(|h| {
+            argon2::Argon2::default()
+                .verify_password(password.as_bytes(), &h)
+                .is_ok()
+        });
     if !ok {
         return Err(bad());
     }
@@ -97,9 +103,15 @@ pub async fn login(username: String, password: String) -> Result<User, ServerFnE
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    ferroacs_storage::users::create_session(&pool, user.id, &secret, time::Duration::hours(12))
-        .await
-        .map_err(err)?;
+    ferroacs_storage::users::create_session(
+        &pool,
+        user.id,
+        &secret,
+        time::Duration::hours(12),
+        &ferroacs_storage::users::Authority::Standing,
+    )
+    .await
+    .map_err(err)?;
     let resp = expect_context::<leptos_axum::ResponseOptions>();
     let secure = if expect_context::<Ctx>().secure_cookies {
         "; Secure"
@@ -803,69 +815,220 @@ pub async fn trigger_releases(unit_type: i64, trigger: i64) -> Result<Vec<Releas
 
 // ---- users & cluster --------------------------------------------------------------------------
 
+/// The IdP identity a user is linked to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkedIdentity {
+    /// The provider's display name, or the issuer when no provider is configured for it.
+    pub provider: String,
+    /// `None` when no provider is configured for the issuer.
+    pub provider_id: Option<String>,
+    pub subject: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserRow {
     pub user: User,
+    pub identity: Option<LinkedIdentity>,
     pub scopes: Vec<(i64, i64, Option<i64>)>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UserList {
+    /// Providers users can be linked to: `(id, display name)`.
+    pub providers: Vec<(String, String)>,
+    pub users: Vec<UserRow>,
+}
+
+/// One user with the providers they can be linked to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserView {
+    pub providers: Vec<(String, String)>,
+    pub row: UserRow,
+}
+
+#[cfg(feature = "ssr")]
+async fn user_row(
+    pool: &sqlx::PgPool,
+    providers: &[ferroacs_model::api::ProviderInfo],
+    user: User,
+    identity: Option<ferroacs_model::api::OidcIdentity>,
+) -> Result<UserRow, ServerFnError> {
+    let scopes = ferroacs_storage::users::scopes(pool, user.id)
+        .await
+        .map_err(err)?
+        .into_iter()
+        .map(|(id, s)| {
+            (
+                id,
+                s.unit_type_id.get(),
+                s.profile_id.map(ferroacs_model::ids::ProfileId::get),
+            )
+        })
+        .collect();
+    let identity = identity.map(|i| {
+        let configured = providers.iter().find(|p| p.issuer == i.issuer);
+        LinkedIdentity {
+            provider_id: configured.map(|p| p.id.to_string()),
+            provider: configured.map_or(i.issuer, |p| p.display_name.clone()),
+            subject: i.subject.into_inner(),
+        }
+    });
+    Ok(UserRow {
+        user,
+        identity,
+        scopes,
+    })
+}
+
+#[cfg(feature = "ssr")]
+fn provider_choices(providers: &[ferroacs_model::api::ProviderInfo]) -> Vec<(String, String)> {
+    providers
+        .iter()
+        .map(|p| (p.id.to_string(), p.display_name.clone()))
+        .collect()
+}
+
 #[server(prefix = "/ui-fn")]
-pub async fn users() -> Result<Vec<UserRow>, ServerFnError> {
-    use ferroacs_storage::users;
+pub async fn users() -> Result<UserList, ServerFnError> {
+    // Context is read before the first await: it is gone afterwards during server rendering.
+    let providers = expect_context::<Ctx>().providers;
     let (pool, p) = auth().await?;
     if !p.is_admin() {
         return Err(deny());
     }
     let mut out = Vec::new();
-    for u in users::list(&pool).await.map_err(err)? {
-        let scopes = users::scopes(&pool, u.id)
-            .await
-            .map_err(err)?
-            .into_iter()
-            .map(|(id, s)| {
-                (
-                    id,
-                    s.unit_type_id.get(),
-                    s.profile_id.map(ferroacs_model::ids::ProfileId::get),
-                )
-            })
-            .collect();
-        out.push(UserRow { user: u, scopes });
+    for (u, identity) in ferroacs_storage::users::list_with_identities(&pool)
+        .await
+        .map_err(err)?
+    {
+        out.push(user_row(&pool, &providers, u, identity).await?);
     }
-    Ok(out)
+    Ok(UserList {
+        providers: provider_choices(&providers),
+        users: out,
+    })
 }
 
+#[server(prefix = "/ui-fn")]
+pub async fn user_detail(id: i64) -> Result<UserView, ServerFnError> {
+    let providers = expect_context::<Ctx>().providers;
+    let (pool, p) = auth().await?;
+    if !p.is_admin() {
+        return Err(deny());
+    }
+    let (user, identity) = ferroacs_storage::users::list_with_identities(&pool)
+        .await
+        .map_err(err)?
+        .into_iter()
+        .find(|(u, _)| u.id.get() == id)
+        .ok_or_else(|| ServerFnError::new("User not found"))?;
+    Ok(UserView {
+        providers: provider_choices(&providers),
+        row: user_row(&pool, &providers, user, identity).await?,
+    })
+}
+
+/// The identity for a subject at the provider with id `provider`.
+#[cfg(feature = "ssr")]
+fn identity(
+    providers: &[ferroacs_model::api::ProviderInfo],
+    provider: &str,
+    subject: String,
+) -> Result<ferroacs_model::api::OidcIdentity, ServerFnError> {
+    let issuer = providers
+        .iter()
+        .find(|p| p.id.as_str() == provider)
+        .ok_or_else(|| ServerFnError::new("Unknown OIDC provider"))?
+        .issuer
+        .clone();
+    Ok(ferroacs_model::api::OidcIdentity {
+        issuer,
+        subject: subject.try_into().map_err(err)?,
+    })
+}
+
+/// Creates a user. An empty `subject` means not linked to an IdP, which requires a password.
 #[server(prefix = "/ui-fn")]
 pub async fn create_user(
     username: String,
     password: String,
     role: String,
+    provider: String,
+    subject: String,
 ) -> Result<(), ServerFnError> {
     use argon2::password_hash::{PasswordHasher, SaltString};
+    let providers = expect_context::<Ctx>().providers;
     let (pool, p) = auth().await?;
     if !p.is_admin() {
         return Err(deny());
     }
-    if password.len() < 8 {
-        return Err(ServerFnError::new(
-            "Password must have at least 8 characters",
-        ));
-    }
-    let salt = SaltString::encode_b64(uuid::Uuid::new_v4().as_bytes()).map_err(err)?;
-    let hash = argon2::Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
-        .map_err(err)?
-        .to_string();
-    ferroacs_storage::users::create(
+    let identity = (!subject.is_empty())
+        .then(|| identity(&providers, &provider, subject))
+        .transpose()?;
+    let hash = if password.is_empty() && identity.is_some() {
+        None
+    } else {
+        if password.len() < 8 {
+            return Err(ServerFnError::new(
+                "Password must have at least 8 characters",
+            ));
+        }
+        let salt = SaltString::encode_b64(uuid::Uuid::new_v4().as_bytes()).map_err(err)?;
+        let hash = argon2::Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map_err(err)?;
+        Some(hash.to_string())
+    };
+    ferroacs_storage::users::insert(
         &pool,
-        &ferroacs_model::ids::Username::try_from(username).map_err(err)?,
-        "",
-        &hash,
-        role.parse().map_err(err)?,
+        ferroacs_storage::users::NewUser {
+            username: &ferroacs_model::ids::Username::try_from(username).map_err(err)?,
+            full_name: "",
+            password_hash: hash.as_deref(),
+            role: role.parse().map_err(err)?,
+            identity: identity.as_ref(),
+        },
     )
     .await
     .map_err(err)?;
     Ok(())
+}
+
+/// Links or relinks a user. Returns whether that ended the caller's own session.
+#[server(prefix = "/ui-fn")]
+pub async fn link_identity(
+    user: i64,
+    provider: String,
+    subject: String,
+) -> Result<bool, ServerFnError> {
+    let providers = expect_context::<Ctx>().providers;
+    let (pool, p) = auth().await?;
+    if !p.is_admin() {
+        return Err(deny());
+    }
+    let identity = identity(&providers, &provider, subject)?;
+    let revoked = ferroacs_storage::users::set_identity(
+        &pool,
+        ferroacs_model::ids::UserId(user),
+        Some(&identity),
+    )
+    .await
+    .map_err(err)?;
+    Ok(p.user.id.get() == user && revoked.sessions > 0)
+}
+
+/// Unlinks a user. Returns whether that ended the caller's own session.
+#[server(prefix = "/ui-fn")]
+pub async fn unlink_identity(user: i64) -> Result<bool, ServerFnError> {
+    let (pool, p) = auth().await?;
+    if !p.is_admin() {
+        return Err(deny());
+    }
+    let revoked =
+        ferroacs_storage::users::set_identity(&pool, ferroacs_model::ids::UserId(user), None)
+            .await
+            .map_err(err)?;
+    Ok(p.user.id.get() == user && revoked.sessions > 0)
 }
 
 #[server(prefix = "/ui-fn")]

@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use ferroacs_server::Config;
+use ferroacs_server::admin::AdminCommand;
+use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
 #[derive(Parser)]
 #[command(
@@ -13,17 +15,43 @@ struct Args {
     /// Path to the TOML configuration file.
     #[arg(short, long, env = "FERROACS_CONFIG")]
     config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the server (the default).
+    Serve,
+    #[command(flatten)]
+    Admin(AdminCommand),
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    // Admin subcommands keep stdout for their output (a token can be piped), so they log to
+    // stderr.
+    let writer = if matches!(args.command, Some(Command::Admin(_))) {
+        BoxMakeWriter::new(std::io::stderr)
+    } else {
+        BoxMakeWriter::new(std::io::stdout)
+    };
     tracing_subscriber::fmt()
+        .with_writer(writer)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info,sqlx=warn".into()),
         )
         .init();
-    let args = Args::parse();
+    if let Some(Command::Admin(command)) = args.command {
+        let config = Config::load_for_admin(args.config.as_deref())?;
+        // Connecting applies pending migrations.
+        let pool = ferroacs_storage::connect(&config.database_url, 2).await?;
+        let output = ferroacs_server::admin::run(&config, &pool, command).await?;
+        println!("{output}");
+        return Ok(());
+    }
     let config = Config::load(args.config.as_deref())?;
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     tracing::info!(listen = %config.listen, tls = config.tls.is_some(), "ferroacs-server starting");

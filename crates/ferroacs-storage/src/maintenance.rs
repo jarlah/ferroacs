@@ -108,6 +108,24 @@ pub async fn delete_old_jobs(pool: &PgPool, retention_days: u32) -> StorageResul
     .rows_affected())
 }
 
+/// Deletes expired UI sessions, pending OIDC logins and seen logout token ids. Returns rows
+/// deleted.
+pub async fn delete_expired_auth_rows(pool: &PgPool) -> StorageResult<u64> {
+    let sessions = sqlx::query!("DELETE FROM ui_sessions WHERE expires_at <= now()")
+        .execute(pool)
+        .await?
+        .rows_affected();
+    let states = sqlx::query!("DELETE FROM oidc_login_states WHERE expires_at <= now()")
+        .execute(pool)
+        .await?
+        .rows_affected();
+    let jtis = sqlx::query!("DELETE FROM oidc_seen_jti WHERE expires_at <= now()")
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(sessions + states + jtis)
+}
+
 /// Vacuums the high-churn session tables (seconds apart, faster than autovacuum's naptime).
 pub async fn vacuum_session_tables(pool: &PgPool) -> StorageResult<()> {
     // VACUUM cannot run inside a transaction block; a plain pooled execute is outside one.

@@ -9,9 +9,9 @@ use time::OffsetDateTime;
 use crate::device::{FileKind, FileRef, PendingAction, Protocol, ProvisioningMode, Quirks};
 use crate::group::GroupFilter;
 use crate::ids::{
-    DeviceId, FileId, FileName, GroupId, GroupName, HeartbeatId, JobId, JobName, Name, Oui,
-    ProductClass, ProfileId, ProfileName, SerialNumber, SoftwareVersion, SyslogEventId, TriggerId,
-    UnitTypeId, UnitTypeName, UserId, Username,
+    DeviceId, FileId, FileName, GroupId, GroupName, HeartbeatId, JobId, JobName, Name, OidcSubject,
+    Oui, ProductClass, ProfileId, ProfileName, ProviderId, SerialNumber, SoftwareVersion,
+    SyslogEventId, TriggerId, UnitTypeId, UnitTypeName, UserId, Username,
 };
 use crate::job::{
     CurrentJob, DeviceJobStatus, JobCounters, JobHistory, JobKind, JobStatus, Repeat, Stage,
@@ -411,6 +411,30 @@ pub struct User {
     pub username: Username,
     pub full_name: String,
     pub role: Role,
+}
+
+/// The identity at an IdP that a user is linked to. Keyed by issuer, not by provider id, so
+/// links survive a rename of the provider's config table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OidcIdentity {
+    /// The `iss` claim the subject belongs to.
+    pub issuer: String,
+    pub subject: OidcSubject,
+}
+
+/// The non-secret part of a configured OIDC provider that user management needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderInfo {
+    pub id: ProviderId,
+    pub display_name: String,
+    pub issuer: String,
+}
+
+/// What changing a user's identity took away.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revoked {
+    pub sessions: u64,
+    pub api_tokens: u64,
 }
 
 /// A permission: a unit type, optionally narrowed to one profile.

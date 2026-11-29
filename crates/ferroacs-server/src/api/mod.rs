@@ -14,7 +14,7 @@ use base64::Engine as _;
 use ferroacs_model::api::Principal;
 use ferroacs_model::ids::{ProfileId, UnitTypeId};
 use ferroacs_storage::StorageError;
-use ferroacs_storage::users::{self, Role, User};
+use ferroacs_storage::users::{self, Authority, Role, User};
 use serde_json::json;
 
 use crate::app::AppState;
@@ -55,6 +55,7 @@ impl From<StorageError> for ApiError {
             }
             StorageError::Conflict(m) => Self(StatusCode::CONFLICT, m),
             StorageError::Invalid(v) => Self(StatusCode::BAD_REQUEST, v.to_string()),
+            e @ StorageError::Revoked => Self(StatusCode::UNAUTHORIZED, e.to_string()),
             other => {
                 tracing::error!(error = %other, "api storage error");
                 Self(StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
@@ -87,12 +88,39 @@ pub fn hash_password(password: &str) -> Result<String, ApiError> {
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
-pub fn verify_password(password: &str, phc: &str) -> bool {
-    PasswordHash::new(phc).is_ok_and(|h| {
-        Argon2::default()
-            .verify_password(password.as_bytes(), &h)
-            .is_ok()
-    })
+/// Longest lifetime of an API token that expires, about 100 years.
+pub const MAX_TOKEN_DAYS: u32 = 36_500;
+
+/// Shortest password that is accepted.
+const MIN_PASSWORD_CHARS: usize = 8;
+
+/// Hashes a password that is being set, refusing one that is too short.
+pub fn new_password_hash(password: &str) -> Result<String, ApiError> {
+    if password.len() < MIN_PASSWORD_CHARS {
+        return Err(ApiError::bad(format!(
+            "password of at least {MIN_PASSWORD_CHARS} characters required"
+        )));
+    }
+    hash_password(password)
+}
+
+/// A fresh API token: `fa_` and 64 hex characters. Only its hash is stored.
+pub fn new_token_secret() -> String {
+    format!(
+        "fa_{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+/// Whether `password` matches the stored hash. A user without one never matches.
+pub fn verify_password(password: &str, phc: Option<&str>) -> bool {
+    phc.and_then(|phc| PasswordHash::new(phc).ok())
+        .is_some_and(|h| {
+            Argon2::default()
+                .verify_password(password.as_bytes(), &h)
+                .is_ok()
+        })
 }
 
 /// An authenticated caller (wraps the shared [`Principal`] checks).
@@ -100,6 +128,8 @@ pub fn verify_password(password: &str, phc: &str) -> bool {
 pub struct Auth {
     pub user: User,
     pub principal: Principal,
+    /// How the caller authenticated; needed to issue further credentials.
+    pub authority: Authority,
 }
 
 impl Auth {
@@ -137,7 +167,7 @@ pub async fn principal(pool: &sqlx::PgPool, user: User) -> Result<Principal, Sto
     users::principal(pool, user).await
 }
 
-async fn resolve(state: &AppState, parts: &Parts) -> Result<Option<User>, ApiError> {
+async fn resolve(state: &AppState, parts: &Parts) -> Result<Option<(User, Authority)>, ApiError> {
     let pool = &state.pool;
     if let Some(h) = parts
         .headers
@@ -145,8 +175,12 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Option<User>, ApiErr
         .and_then(|v| v.to_str().ok())
     {
         if let Some(token) = h.strip_prefix("Bearer ") {
-            return match users::user_for_token(pool, token.trim()).await? {
-                Some(id) => Ok(Some(users::get(pool, id).await?)),
+            let token = token.trim();
+            return match users::user_for_token(pool, token).await? {
+                Some(id) => Ok(Some((
+                    users::get(pool, id).await?,
+                    Authority::api_token(token),
+                ))),
                 None => Ok(None),
             };
         }
@@ -157,9 +191,9 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Option<User>, ApiErr
                 .and_then(|d| String::from_utf8(d).ok());
             if let Some((u, p)) = decoded.as_deref().and_then(|d| d.split_once(':'))
                 && let Some((user, hash)) = users::by_username(pool, u).await?
-                && verify_password(p, &hash)
+                && verify_password(p, hash.as_deref())
             {
-                return Ok(Some(user));
+                return Ok(Some((user, Authority::Standing)));
             }
             return Ok(None);
         }
@@ -178,7 +212,8 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Option<User>, ApiErr
     if let Some(secret) = cookie
         && let Some(id) = users::user_for_session(pool, &secret).await?
     {
-        return Ok(Some(users::get(pool, id).await?));
+        let authority = Authority::session(&secret);
+        return Ok(Some((users::get(pool, id).await?, authority)));
     }
     Ok(None)
 }
@@ -187,14 +222,18 @@ impl FromRequestParts<AppState> for Auth {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let Some(user) = resolve(state, parts).await? else {
+        let Some((user, authority)) = resolve(state, parts).await? else {
             return Err(ApiError(
                 StatusCode::UNAUTHORIZED,
                 "authentication required".into(),
             ));
         };
         let principal = principal(&state.pool, user.clone()).await?;
-        Ok(Self { user, principal })
+        Ok(Self {
+            user,
+            principal,
+            authority,
+        })
     }
 }
 

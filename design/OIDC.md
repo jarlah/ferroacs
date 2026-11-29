@@ -15,7 +15,7 @@ from its own database).
 | IdPs | One or more OIDC providers (`[oidc.providers.<id>]`, e.g. staff Entra + contractor Auth0), each discovered via `/.well-known/openid-configuration` and configured independently (clients, claims, role/scope maps). Identities are stored as (issuer, subject). Mix-up protection: per-provider redirect URIs, provider bound to the login state, RFC 9207 `iss` check. |
 | UI | Backend-for-frontend: confidential client, authorization code + PKCE, server-side. Browser only ever holds the existing `ferroacs_ui` session cookie. |
 | CLI | `ferroacs login [--provider <id>]`: loopback redirect + PKCE (RFC 8252), falls back to device authorization grant (RFC 8628). Public client. Tokens cached and refreshed locally. |
-| API | Accepts an IdP **access token** (JWT) as `Bearer`. It is routed to exactly one provider by its `iss` claim and validated against that provider's JWKS. Personal API tokens keep working, but new ones must expire within `api_token_max_days` (default 90). |
+| API | Accepts an IdP **access token** (JWT) as `Bearer`. It is routed to exactly one provider by its `iss` claim and validated against that provider's JWKS (signatures through the `jsonwebtoken` crate, RustCrypto backend). Personal API tokens keep working, but new ones must expire within `api_token_max_days` (default 90). |
 | Local login | Disabled entirely when `[oidc]` is configured: no password form, no `POST /api/v1/login`, no HTTP Basic, no `FERROACS_ADMIN_PASSWORD` bootstrap. |
 | Bootstrap / recovery | `ferroacs-server user …` / `token …` subcommands that write to the database directly. This is the only break-glass path. It needs container/DB access (`docker compose exec`, `kubectl exec`, or a one-off k8s Job), and there is no password fallback. |
 | Provisioning | Users must exist in ferroacs by default. `jit = true` creates them on first login. Linking an existing user by username is opt-in (`link_by_username`, off by default). |
@@ -49,6 +49,7 @@ issuer       = "https://idp.example.com/realms/ferroacs"   # must equal the `iss
 client_id = "ferroacs-ui"
 # client secret from FERROACS_OIDC_STAFF_CLIENT_SECRET (id upper-cased, '-' => '_'), never from the file
 scopes    = ["openid", "profile", "email"]
+algorithms = ["RS256", "ES256"]       # ID token signature allowlist; `none` and HS* are always rejected
 
 [oidc.providers.staff.cli]            # optional; omit => `ferroacs login` cannot use this provider
 client_id = "ferroacs-cli"            # public client, no secret
@@ -106,7 +107,8 @@ Providers are deserialized into an `IndexMap<ProviderId, Provider>` (the `toml` 
 happen: TOML itself rejects a second `[oidc.providers.<id>]` table.
 
 **Config validation (startup fails):** no providers; duplicate `issuer`; an id that doesn't
-match `[a-z0-9-]{1,32}`; a provider with none of `ui`/`cli`/`api`; a missing UI client secret;
+match `[a-z0-9-]{1,32}`; a provider with none of `ui`/`cli`/`api`; a missing UI client secret; an
+empty or unsupported `algorithms` list;
 `default_role` set together with `role_map`; `link_by_username = true` on more than one
 provider; a `username_prefix` that is not a valid username fragment (§3); an `api.audience`
 equal to any provider's `ui.client_id` (§6).
@@ -116,7 +118,10 @@ for `oidc.public_url`. Set `oidc.public_url` only when browsers reach ferroacs a
 URL than CPEs do (e.g. CWMP on an internal network).
 
 **Discovery at runtime:** each provider has its own discovery/JWKS cache. It re-fetches JWKS on
-an unknown `kid` (rate-limited to once per 30 s per provider) and refreshes hourly. If discovery
+an unknown `kid` (rate-limited to once per 30 s per provider) and refreshes hourly. A request
+that old keys can serve does not wait for the refresh; one with an unknown `kid` does. A background
+task per node does the first discovery, the hourly refresh and the retries, so a provider recovers
+even when no request needs it (its login button is disabled while it is down). If discovery
 for a provider fails at startup, the server still starts. That provider is marked
 *unavailable*: its login button is shown disabled, its bearer tokens get `503`, and it is
 retried with backoff. `/readyz` does not depend on IdPs, so one contractor IdP outage cannot
@@ -297,7 +302,9 @@ capped by `api_token_max_days`.
 
 They load the same configuration as `serve` (`--config`/`FERROACS_CONFIG` plus the env
 overrides, including `FERROACS_DATABASE_URL`), because `--provider` and `api_token_max_days`
-come from `[oidc]`. They skip the serve-only checks (`secret_key`, TLS, listeners), run
+come from `[oidc]`. They skip the serve-only checks (`secret_key`, TLS, listeners and the UI client
+secrets, so recovery works without them) but apply the rest of the `[oidc]` validation: a
+configuration the server would refuse for another reason is refused here too. They run
 migrations if needed, and never start the listeners. `--config` stays a top-level flag, and no
 subcommand means `serve`. In docker: `docker compose exec ferroacs ferroacs-server user create …`. This is
 the only way to log in when the IdP is down or misconfigured: create a short-lived API token for an
@@ -311,6 +318,11 @@ Host access means access to the container or DB, which every supported deploymen
   exec is forbidden by policy. The k8s docs ship an example Job manifest.
 - Bare metal / systemd: run the binary with the service's environment file.
 
+**Until phase 2 only:** `user create` makes a user without a password, who cannot sign in to the
+UI before OIDC login exists. The command warns about this (and, in an empty database, that the
+`FERROACS_ADMIN_PASSWORD` bootstrap of `admin` no longer happens), and its `--help` text says so.
+Phase 2 removes both the warning and that help text (§11).
+
 With OIDC on, `bootstrap_admin` does not create `admin` from `FERROACS_ADMIN_PASSWORD`. If the
 database has no users, startup logs a hint to run `ferroacs-server user create … --role admin
 --oidc-subject …`.
@@ -319,15 +331,29 @@ database has no users, startup logs a hint to run `ferroacs-server user create �
 
 Today `POST /api/v1/users`, the UI `create_user` server fn and `ferroacs user create` all
 require a password of at least 8 characters. While OIDC is on:
-- `POST /api/v1/users` takes `{username, full_name, role, oidc: {provider, subject}?}`. A
+- `POST /api/v1/users` takes `{username, full_name, role, oidc: {provider?, subject}?}`.
+  `provider` may be left out when exactly one provider is configured. A
   `password` gets `400`. `oidc` is optional, so a user can be pre-created for
   `link_by_username` or JIT-less setups and linked later.
-- `PUT /api/v1/users/{id}/oidc-identity` `{provider, subject}` links or relinks a user, and
+- `PUT /api/v1/users/{id}/oidc-identity` `{provider?, subject}` links or relinks a user, and
   `DELETE` unlinks one. `PUT /api/v1/users/{id}` rejects a `password` with `400`.
 - `GET /api/v1/users` includes each user's `provider` (id, or `null`).
 - The UI user form swaps the password field for provider + subject fields.
-- `ferroacs user create --provider … --oidc-subject …` and `ferroacs user set-subject` mirror
-  the API.
+- `ferroacs user create [--provider …] --oidc-subject …`, `ferroacs user set-subject` and
+  `unset-subject` mirror the API.
+
+**Changing or removing a link revokes access.** When a user who is already linked gets another
+identity or is unlinked, all their UI sessions and API tokens are deleted in the same transaction,
+whether the change comes from the API, the UI, `ferroacs` or `ferroacs-server`. Whoever held the
+old identity must not keep a way in. Linking an unlinked user (including `link_by_username`) and
+setting the same identity again revoke nothing. Consequences: an admin who relinks themselves is
+signed out, relinking after an `issuer` change (§2.1) deletes those users' API tokens, and during
+recovery `user set-subject` must come **before** `token create`.
+
+A request that was authenticated before the change must not get a new credential after it.
+Creating a session or token therefore locks the user row and checks what authorises it (the
+API token, the session, or the linked identity; a password stays valid) in the same transaction.
+The phase 2 callback creates its session on the authority of the identity it verified.
 
 **Switching OIDC off again** is supported. Users created through OIDC have no password and
 cannot log in until an admin sets one (`PUT /api/v1/users/{id}` with `password`, or the UI).
@@ -354,7 +380,7 @@ full-page redirects):
 | Route | Behaviour |
 |---|---|
 | `GET /auth/oidc/{id}/login?return_to=/devices` | Unknown/unavailable provider → `/login?error=provider_unavailable`. Create `state`, `nonce`, PKCE S256 verifier and a random browser binding; store hashes and `provider_id` in `oidc_login_states` (10 min TTL); set short-lived `ferroacs_oidc` cookie (HttpOnly, SameSite=Lax, Path=/auth/oidc, `Secure` when `secure_cookies()`) with the binding; 302 to `authorization_endpoint`. |
-| `GET /auth/oidc/{id}/callback?code&state[&iss]` | Require matching `state` **and** browser binding (prevents login CSRF), `provider_id = {id}`, and `iss` per RFC 9207 (§2.1), delete the row (single use), exchange the code at **this provider's** token endpoint (client secret + verifier), validate the ID token (sig, `iss`, `aud`=ui client, `exp`, `nonce`, `azp`), resolve the user (§3), create the `ui_sessions` row with issuer/`sid`/`sub`/`id_token`, set the `ferroacs_ui` cookie (attributes as today, `Max-Age` = `session_hours`), 302 to `return_to` (relative paths only — no open redirect). |
+| `GET /auth/oidc/{id}/callback?code&state[&iss]` | Require matching `state` **and** browser binding (prevents login CSRF), `provider_id = {id}`, and `iss` per RFC 9207 (§2.1), delete the row (single use), exchange the code at **this provider's** token endpoint (client secret + verifier), validate the ID token (sig with an `alg` in `ui.algorithms`, `iss`, `aud`=ui client, `exp`, `nonce`, `azp`), resolve the user (§3), create the `ui_sessions` row with issuer/`sid`/`sub`/`id_token`, set the `ferroacs_ui` cookie (attributes as today, `Max-Age` = `session_hours`), 302 to `return_to` (relative paths only — no open redirect). |
 | `POST /auth/oidc/{id}/backchannel-logout` | See §6. |
 
 Leptos changes:
@@ -372,7 +398,8 @@ Leptos changes:
 - `logout()` server fn deletes the session and returns the logout URL of the session's provider
   (`end_session_endpoint?id_token_hint=…&post_logout_redirect_uri=<public_url>/login`) or
   `None`; the client then sets `window.location` to it.
-- The user list and detail pages show the linked provider (`display_name`) next to each user.
+- The user list and the user detail page (`/users/{id}`) show the linked provider
+  (`display_name`) and subject of a user, and link, relink or unlink them.
 
 OIDC session lifetime is `oidc.session_hours`, independent of IdP token lifetimes. The callback
 uses it for both the `ui_sessions.expires_at` and the cookie `Max-Age`, so the two always
@@ -418,7 +445,8 @@ API-token requests never touch the IdP, so tokens would otherwise outlive the us
 When `[oidc]` is configured:
 - Creating a token (`POST /api/v1/tokens` and so `ferroacs token create --days`, or the server
   CLI) requires `days` between 1 and `api_token_max_days`. A missing or larger value gets
-  `400`. (Today `days` is optional and unbounded. The UI has no token creation.)
+  `400`. (Without `[oidc]`, `days` is optional and between 1 and 36500. The UI has no token
+  creation.)
 - Tokens that existed before OIDC was switched on are left untouched. Startup logs how many
   non-expiring tokens exist, and the upgrade docs tell operators to review them.
 - Offboarding: remove the user from the IdP (blocks login and refresh) and, for immediate
@@ -450,7 +478,8 @@ would accept it. A bearer JWT is therefore also rejected (401) when any of these
 - its `aud` contains the provider's `ui.client_id`;
 - it carries neither a `scope` nor an `scp` claim (Keycloak, Auth0 and Okta put `scope`,
   and Entra puts `scp`, in access tokens but not in ID tokens);
-- its JOSE `typ` header is present and is neither `at+jwt` (RFC 9068) nor `JWT`.
+- its JOSE `typ` header is present and is none of `at+jwt` and `application/at+jwt` (RFC 9068
+  §4 requires accepting both) or `JWT` (which many IdPs send).
 
 Config validation also rejects an `api.audience` equal to any provider's `ui.client_id`
 (startup fails), so the overlap cannot be configured in the first place.
@@ -627,8 +656,8 @@ and `discovery_url = http://keycloak:8080/…` (the issuer hostname problem from
 
 **Unit tests (no IdP):** token validation against an in-test JWKS (keys generated in the test):
 wrong `iss`/`aud`, expired, `nbf` in the future, `alg=none`, HS256 with the public key as
-secret, unknown `kid` → refetch, ID token as bearer (`nonce`, UI `aud`, no `scope`/`scp`,
-`typ`) → 401; back-channel `logout_token` with `nonce`/without `events`/
+secret, symmetric and RSA keys under 2048 bits ignored, unknown `kid` → refetch, ID token as
+bearer (`nonce`, UI `aud`, no `scope`/`scp`, `typ`) → 401; back-channel `logout_token` with `nonce`/without `events`/
 replayed `(iss, jti)` (same `jti` from another issuer accepted); concurrent JIT inserts
 (both resolve to one user); role mapping (highest wins, no match → deny, `default_role` for JIT); scope
 mapping (union of entries, unknown names skipped, replace-on-change); subject/username binding
@@ -738,14 +767,20 @@ where access control depends on it.
   failed match) and the expired-row sweep (§3).
 - Server `user create|set-role|set-subject|list` and `token create` subcommands (§3).
 - Linking users to an identity: the `oidc` field and `oidc-identity` endpoints in the API, the
-  CLI equivalents, the UI user form and the provider shown on user pages (§3, §4). Passwords are
-  still accepted.
+  CLI equivalents, the UI user form, the provider in the user list and the new user detail page,
+  and revocation when a link changes (§3, §4). Passwords are still accepted.
+- A warning from `ferroacs-server user create`, also in its `--help` text, that the new user cannot
+  sign in to the UI yet (§3). Phase 2 removes both.
 - Unit tests: config validation, token validation (including ID token as bearer), bearer routing.
 
 ### Phase 2: UI login and cut-over
 - Login, callback and logout routes with mix-up checks and `session_hours`; RP-initiated logout
   (§2.1, §4).
-- Resolving an ID token to a user: linking, JIT, `role_map` (§3).
+- Resolving an ID token to a user: linking, JIT, `role_map` (§3). ID token signatures are checked
+  against the new `ui.algorithms` allowlist (default `RS256`, `ES256`; §2).
+- Background discovery refresh and retry per provider (§2).
+- Remove the phase 1 warning about passwordless users from `ferroacs-server user create`, its
+  `--help` text, and the "until phase 2 only" paragraph in §3.
 - Leptos login page with provider buttons and callback errors (§4).
 - Provider status in `GET /api/v1/status`, `/metrics` and the login page (§2).
 - Cut-over, whenever `[oidc]` is configured: no `POST /api/v1/login`, HTTP Basic, `admin`
@@ -774,7 +809,8 @@ where access control depends on it.
 - Unit tests: scope mapping.
 
 ### Phase 6: Session management
-- Session list/revoke endpoints, `last_seen_at` updates, the UI Sessions table and server
+- Session list/revoke endpoints, `last_seen_at` updates, the Sessions table on the user detail
+  page and server
   `user sessions [--revoke-all]` (§4, §6). Works with local-password sessions too.
 
 ### Phase 7: Documentation
@@ -797,3 +833,12 @@ All resolved during review (2026-11-29). No open questions remain.
 | Admin view/revoke of UI sessions | **Yes, phase 6**: API, UI user page and `ferroacs-server user sessions --revoke-all` (§6). |
 | JIT / renaming from bearer access tokens (code review) | **No.** Bearer tokens only resolve linked users, and never rename. Access tokens often lack profile claims (§3). |
 | REST password login, user provisioning without passwords (code review) | `POST /api/v1/login` gets `403` while OIDC is on. Users API/UI/CLI take `oidc: {provider, subject}` instead of a password (§3). |
+| JWT library or own verification (phase 1 review) | **`jsonwebtoken`** with the RustCrypto backend. Algorithm allowlists and claim checks stay in ferroacs; symmetric keys and RSA keys under 2048 bits are ignored (§6). |
+| `typ: application/at+jwt` (phase 1 review) | **Accepted**, as RFC 9068 §4 requires (§6). |
+| Signature algorithms for ID tokens (phase 1 review) | **`ui.algorithms`**, default `RS256` and `ES256`, built in phase 2 (§2, §4). |
+| Access held under an old identity (phase 1 review) | Relinking or unlinking **deletes the user's sessions and API tokens** (§3). |
+| Recovery with a partly invalid config (phase 1 review) | The subcommands skip only the serve-only checks, including UI client secrets; the rest still applies (§3). |
+| Passwordless users before OIDC login exists (phase 1 review) | `ferroacs-server user create` **warns**; phase 2 removes the warning and its help text (§3, §11). |
+| Client CLI without `--provider` (phase 1 review) | **Optional** when exactly one provider is configured; the server resolves it (§3). |
+| Provider that nothing requests (phase 1 review) | A **background task** refreshes and retries discovery, from phase 2 (§2). |
+| User detail page (phase 1 review) | **Built in phase 1**; phase 6 adds the Sessions table to it (§4, §6). |

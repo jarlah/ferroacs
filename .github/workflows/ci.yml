@@ -66,15 +66,15 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-          components: rustfmt, clippy
+          components: rustfmt, clippy, llvm-tools-preview
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install cargo tools (nextest, sqlx-cli, cargo-deny)
+      - name: Install cargo tools (nextest, llvm-cov, sqlx-cli, cargo-deny)
         uses: taiki-e/install-action@v2
         with:
-          tool: nextest,sqlx-cli,cargo-deny
+          tool: nextest,cargo-llvm-cov,sqlx-cli,cargo-deny
 
       - name: Run database migrations
         run: sqlx migrate run --source crates/ferroacs-storage/migrations
@@ -88,8 +88,8 @@ jobs:
       - name: Clippy (WASM UI hydrate)
         run: cargo clippy -p ferroacs-ui --lib --target wasm32-unknown-unknown --no-default-features --features hydrate -- -D warnings
 
-      - name: Run workspace tests
-        run: cargo nextest run --workspace --no-fail-fast
+      - name: Run workspace tests with coverage
+        run: ./scripts/coverage.sh
 
       - name: Verify SQLx offline metadata
         run: cargo sqlx prepare --workspace --check -- --all-targets

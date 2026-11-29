@@ -14,31 +14,31 @@ pub fn mount(r: Router<AppState>, state: &AppState) -> Router<AppState> {
     let routes = generate_route_list(App);
     let o2 = opts.clone();
     let pool = state.pool.clone();
-    let p2 = pool.clone();
-    let secure_cookies = state.config.secure_cookies();
+    let ctx = ferroacs_ui::server::Ctx {
+        pool: pool.clone(),
+        secure_cookies: state.config.secure_cookies(),
+        providers: state
+            .config
+            .oidc
+            .as_ref()
+            .map(crate::oidc::OidcConfig::provider_infos)
+            .unwrap_or_default()
+            .into(),
+    };
+    let page_ctx = ctx.clone();
     r.leptos_routes_with_context(
         state,
         routes,
-        move || {
-            leptos::context::provide_context(ferroacs_ui::server::Ctx {
-                pool: p2.clone(),
-                secure_cookies,
-            });
-        },
+        move || leptos::context::provide_context(page_ctx.clone()),
         move || shell(o2.clone()),
     )
     .route(
         "/ui-fn/{*fn_name}",
         axum::routing::post(move |req: axum::extract::Request| {
-            let pool = pool.clone();
+            let ctx = ctx.clone();
             async move {
                 leptos_axum::handle_server_fns_with_context(
-                    move || {
-                        leptos::context::provide_context(ferroacs_ui::server::Ctx {
-                            pool: pool.clone(),
-                            secure_cookies,
-                        });
-                    },
+                    move || leptos::context::provide_context(ctx.clone()),
                     req,
                 )
                 .await

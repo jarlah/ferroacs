@@ -4,6 +4,7 @@
 
 use axum::serve::ListenerExt as _;
 
+pub mod admin;
 pub mod api;
 pub mod app;
 pub mod config;
@@ -15,6 +16,7 @@ pub mod mail;
 pub mod maintenance;
 pub mod memo;
 pub mod metrics;
+pub mod oidc;
 pub mod provisioning;
 pub mod rules;
 pub mod stun;
@@ -114,6 +116,9 @@ pub async fn serve_with_pool(
         .unwrap_or_else(|| format!("node-{}", uuid::Uuid::new_v4().simple()));
     let tls = tls_config(&config)?;
     tls::log_transport_security(&config);
+    if let Some(oidc) = &config.oidc {
+        oidc.log_warnings();
+    }
     let state = AppState::new(pool, config, node_id);
     api::bootstrap_admin(&state).await?;
     start_udp_services(&state).await?;

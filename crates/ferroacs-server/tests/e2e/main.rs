@@ -12,6 +12,7 @@ mod cli;
 mod commands;
 mod cr;
 mod cwmp;
+mod identity;
 mod jobs;
 mod ops;
 mod syslog;

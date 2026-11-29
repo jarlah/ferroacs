@@ -9,7 +9,7 @@ documentation, pull requests and bug reports are welcome.
 ### Option 1: Nix dev shell (recommended)
 
 Everything is pinned in [`flake.nix`](flake.nix) — the Rust toolchain, `cargo-leptos`, `sqlx-cli`,
-`cargo-nextest`, `cargo-deny`, `just`, PostgreSQL 17 + TimescaleDB, `mosquitto`, `protobuf`, and
+`cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`, `just`, PostgreSQL 17 + TimescaleDB, `mosquitto`, `protobuf`, and
 the third-party interoperability clients (`SimulaTR69` and `obuspa`).
 
 ```bash
@@ -24,7 +24,7 @@ Install:
 
 - Rust toolchain matching [`rust-toolchain.toml`](rust-toolchain.toml) plus target `wasm32-unknown-unknown`
 - PostgreSQL 15+ with the TimescaleDB extension (`DATABASE_URL=postgres://ferroacs:ferroacs@localhost:5433/ferroacs`)
-- `sqlx-cli`, `cargo-nextest`, `cargo-deny`, `cargo-leptos`, `just`, and `mosquitto` (for MQTT integration tests)
+- `sqlx-cli`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`, `cargo-leptos`, `just`, and `mosquitto` (for MQTT integration tests)
 
 ## Useful Commands
 
@@ -33,7 +33,8 @@ Install:
 | `just run` | Build and run server + UI on `http://127.0.0.1:8081` (`admin` / `admin-dev`) |
 | `just dev` | Watch mode via `cargo leptos watch` |
 | `just seed 50` | Run 50 simulated TR-069 CPEs against your local dev server |
-| `just check` | Format check, native + `wasm32` clippy (`-D warnings`), workspace `nextest`, `sqlx prepare --check`, `cargo deny check` |
+| `just check` | Format check, native + `wasm32` clippy (`-D warnings`), workspace `nextest` with coverage, `sqlx prepare --check`, `cargo deny check` |
+| `just coverage` | Tests with coverage; fails below the line coverage set in [`scripts/coverage.sh`](scripts/coverage.sh). `just coverage --html` writes a report to `target/llvm-cov/html` |
 | `just prepare` | Refresh `.sqlx/` offline query metadata after editing SQL or migrations |
 | `just interop` | Run live interoperability tests against SimulaTR69 (CWMP) and OB-USP-Agent (USP WS & MQTT 5) |
 | `just loadtest` | Run the 1M-device sustained + 10× burst benchmark ([`design/PERFORMANCE.md`](design/PERFORMANCE.md)) |

@@ -6,7 +6,7 @@ use leptos_router::path;
 use crate::components::{Loading, Shell, Toasts};
 use crate::pages::fleet::{
     ClusterPage, JobPage, JobsPage, NewJobPage, ProfilePage, SyslogPage, UnitTypePage,
-    UnitTypesPage, UsersPage,
+    UnitTypesPage, UserPage, UsersPage,
 };
 use crate::pages::overview::{
     DashboardPage, DevicePage, DevicesPage, Login, NotFound, ReportsPage,
@@ -56,6 +56,7 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/jobs/:id") view=|| view! { <ParamTitle prefix="Job"/><JobPage/> }/>
                     <Route path=path!("/syslog") view=|| view! { <Title text="Syslog"/><SyslogPage/> }/>
                     <Route path=path!("/users") view=|| view! { <Title text="Users"/><UsersPage/> }/>
+                    <Route path=path!("/users/:id") view=|| view! { <ParamTitle prefix="User"/><UserPage/> }/>
                     <Route path=path!("/cluster") view=|| view! { <Title text="Cluster"/><ClusterPage/> }/>
                 </ParentRoute>
             </Routes>

@@ -515,12 +515,41 @@ pub enum DefCmd {
 #[derive(Subcommand, Debug)]
 pub enum UserCmd {
     List,
+    /// Create a user. A password is required unless `--oidc-subject` is given.
     Create {
         username: String,
-        #[arg(long)]
-        password: String,
+        #[arg(
+            long = "password",
+            value_name = "PASSWORD",
+            required_unless_present = "oidc_subject"
+        )]
+        new_password: Option<String>,
+        /// Takes the id of the global `--password` (HTTP Basic), so clap does not share one
+        /// value between it and the new user's password.
+        #[arg(id = "password", long = "auth-password", hide = true)]
+        auth_password: Option<String>,
         #[arg(long, default_value = "operator")]
         role: String,
+        /// OIDC provider of `--oidc-subject`; optional when the server has only one.
+        #[arg(long, requires = "oidc_subject")]
+        provider: Option<String>,
+        /// Link the user to this subject at the provider.
+        #[arg(long)]
+        oidc_subject: Option<String>,
+    },
+    /// Link or relink a user to an OIDC provider subject. Relinking deletes the user's
+    /// sessions and API tokens.
+    SetSubject {
+        id: i64,
+        /// Optional when the server has only one provider.
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        oidc_subject: String,
+    },
+    /// Remove a user's link to an OIDC provider, with their sessions and API tokens.
+    UnsetSubject {
+        id: i64,
     },
     Delete {
         id: i64,
@@ -1047,9 +1076,15 @@ pub async fn run(cli: Cli) -> anyhow::Result<String> {
         Cmd::Trigger(c) => def(&api, "triggers", c).await?,
         Cmd::User(c) => match c {
             UserCmd::List => api.get("/users").await?,
-            UserCmd::Create { username, password, role } => {
-                api.post("/users", &json!({"username": username, "password": password, "role": role})).await?
+            UserCmd::Create { username, new_password, role, provider, oidc_subject, auth_password: _ } => {
+                let oidc = oidc_subject.map(|subject| json!({"provider": provider, "subject": subject}));
+                api.post("/users", &json!({"username": username, "password": new_password, "role": role, "oidc": oidc})).await?
             }
+            UserCmd::SetSubject { id, provider, oidc_subject } => {
+                let body = json!({"provider": provider, "subject": oidc_subject});
+                api.send(api.req(reqwest::Method::PUT, &format!("/users/{id}/oidc-identity")).json(&body)).await?
+            }
+            UserCmd::UnsetSubject { id } => api.delete(&format!("/users/{id}/oidc-identity")).await?,
             UserCmd::Delete { id } => api.delete(&format!("/users/{id}")).await?,
             UserCmd::Perms { id } => api.get(&format!("/users/{id}/permissions")).await?,
             UserCmd::Grant { id, unit_type, profile } => {
@@ -1092,6 +1127,61 @@ async fn def(api: &Api, kind: &str, c: DefCmd) -> anyhow::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `user create --password` shares its name with the global Basic auth password: neither
+    /// may stand in for the other.
+    #[test]
+    fn new_user_password_and_basic_auth_password_are_separate() {
+        let passwords = |args: &[&str]| {
+            let cli = Cli::try_parse_from(["ferroacs"].iter().chain(args)).unwrap();
+            match cli.cmd {
+                Cmd::User(UserCmd::Create { new_password, .. }) => (cli.password, new_password),
+                other => panic!("{other:?}"),
+            }
+        };
+        let some = |s: &str| Some(s.to_owned());
+        let auth = ["--user", "admin", "--password", "admin-pw"];
+        let linked = [
+            "user",
+            "create",
+            "bob",
+            "--provider",
+            "p",
+            "--oidc-subject",
+            "s",
+        ];
+        assert_eq!(
+            passwords(&[&auth[..], &linked].concat()),
+            (some("admin-pw"), None)
+        );
+        let with_password = ["user", "create", "bob", "--password", "bobs-pw"];
+        assert_eq!(passwords(&with_password).1, some("bobs-pw"));
+        assert_eq!(
+            passwords(&[&auth[..], &with_password].concat()),
+            (some("admin-pw"), some("bobs-pw"))
+        );
+        // The global flag still works after other subcommands.
+        let cli = Cli::try_parse_from(["ferroacs", "user", "list", "--password", "x"]).unwrap();
+        assert_eq!(cli.password, some("x"));
+        for incomplete in [
+            &["user", "create", "bob"][..],
+            &["--password", "admin-pw", "user", "create", "bob"],
+            &[
+                "user",
+                "create",
+                "bob",
+                "--password",
+                "p",
+                "--provider",
+                "p",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(["ferroacs"].iter().chain(incomplete)).is_err(),
+                "{incomplete:?}"
+            );
+        }
+    }
 
     #[test]
     fn segments_and_tables() {
