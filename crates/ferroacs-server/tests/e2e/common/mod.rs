@@ -224,15 +224,13 @@ pub async fn login_token(base: &str, username: &str, password: &str) -> String {
 }
 
 /// Fetches a page signed in with `session`, once the server has tried to reach every OIDC
-/// provider. Rendering needs more stack than a debug test thread has, so the server runs on
-/// its own runtime.
+/// provider. Rendering needs more stack than a test thread has, so the server runs on a
+/// runtime like the binary's.
 pub async fn render(pool: &PgPool, config: Config, path: &str, session: &str) -> String {
     // `AppState::new` does this too, but the client below may be built before it runs.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = ferroacs_server::runtime()
         .worker_threads(1)
-        .thread_stack_size(8 * 1024 * 1024)
-        .enable_all()
         .build()
         .unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -36,6 +36,18 @@ use axum::routing::{get, post, put};
 pub use app::AppState;
 pub use config::Config;
 
+/// Stack for each runtime thread. The UI renders deeply nested view types, and in unoptimized
+/// builds a signed-in page overflows tokio's default of 2 MiB. Only the pages a thread
+/// touches take memory.
+const THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// The runtime the server runs on.
+pub fn runtime() -> tokio::runtime::Builder {
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    runtime.thread_stack_size(THREAD_STACK_BYTES).enable_all();
+    runtime
+}
+
 /// Builds the HTTP router.
 pub fn router(state: AppState) -> Router {
     let limit = state.config.cwmp.max_body_bytes;

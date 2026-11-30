@@ -492,7 +492,7 @@ When `[oidc]` is configured:
 - A token created with an API token expires no later than that token. Otherwise a token could
   keep issuing successors, and outlive its owner's removal at the IdP indefinitely.
 - Tokens that existed before OIDC was switched on are left untouched. Startup logs how many
-  non-expiring tokens exist, and the upgrade docs tell operators to review them.
+  non-expiring tokens exist.
 - Offboarding: remove the user from the IdP (blocks login and refresh) and, for immediate
   effect, **delete** the user in ferroacs. Only deleting cascades to `api_tokens`,
   `ui_sessions` and `permissions`. Demoting does not revoke anything, and with `role_map` set a
@@ -629,7 +629,7 @@ Admins can take away what a user already holds, without deleting them:
 
 ## 8. Provider setup
 
-Each guide becomes a page under `docs/` once implemented. The points below are the
+The guides for operators are in [`docs/oidc/`](../docs/oidc/README.md). The points below are the
 provider-specific traps the design has to handle.
 
 ### Keycloak
@@ -645,19 +645,24 @@ Checked against Keycloak 26 while building phases 2 and 3; the automated tests n
 - Audience mapper on `ferroacs-cli` adding `ferroacs-api` to the access token `aud`.
 - The back-channel logout URL must be one Keycloak can reach: in containers, `localhost` is
   Keycloak itself. Checked against Keycloak 26 in phase 4: its logout token is accepted.
+- Keycloak 26.0 sent one logout notice when all of a user's sessions were signed out at once
+  (seen in phase 7). With "session required" off the notice names only the user, so ferroacs
+  ends all their sessions; the guide offers that choice.
 - Group membership mapper → claim `groups`, "full group path" off, added to ID and access token.
 
 ### Microsoft Entra ID
-- Three app registrations: **ferroacs-ui** (Web platform, redirect + client secret or
-  certificate), **ferroacs-cli** (Mobile & desktop, redirect `http://127.0.0.1` to match the
-  CLI (§5); Entra ignores the port for loopback redirects. "Allow public client flows" = yes
-  for device code) and **ferroacs-api** (no platform, only exposes the API).
+- Three app registrations: **ferroacs-ui** (Web platform, redirect + client secret; ferroacs
+  does not authenticate with a certificate), **ferroacs-cli** (Mobile & desktop, redirect
+  `http://127.0.0.1/callback` to match the CLI (§5); Entra ignores the port of loopback
+  redirects, not the path. "Allow public client flows" = yes for device code) and
+  **ferroacs-api** (no platform, only exposes the API).
 - The API must **not** be exposed on ferroacs-ui. v2 tokens carry the client ID GUID in `aud`, so
   exposing it there would make the UI's ID tokens carry the API audience. Startup rejects that
   configuration (§2, §6).
-- Expose an API on ferroacs-api with identifier URI `api://ferroacs` and scope `access`;
-  grant it to ferroacs-cli; CLI scope `api://ferroacs/access`.
-- `audience` is the **application (client) ID GUID** of ferroacs-api, not `api://ferroacs`.
+- Expose an API on ferroacs-api with the default identifier URI `api://<client ID>` (tenants
+  may block custom ones) and scope `access`; grant it to ferroacs-cli; CLI scope
+  `api://<client ID>/access`.
+- `audience` is the **application (client) ID GUID** of ferroacs-api, not the `api://` URI.
 - Set `"accessTokenAcceptedVersion": 2` in the manifest **of ferroacs-api**. Otherwise access
   tokens carry the v1 issuer (`sts.windows.net`) and fail the `iss` check.
 - Use **app roles** (`roles` claim) rather than groups: the groups claim contains object IDs
@@ -902,9 +907,8 @@ where access control depends on it.
   `user sessions [--revoke-all]` (§4, §6). Works with local-password sessions too.
 
 ### Phase 7: Documentation
-- Provider guides (Keycloak, Entra, Auth0, Okta/Google), recovery guides (compose, k8s exec/Job
-  with an example manifest) and upgrade notes on reviewing old API tokens, under `docs/`
-  (§3, §5, §8).
+- Provider guides (Keycloak, Entra, Auth0, Okta/Google) and recovery guides (compose, k8s
+  exec/Job with an example manifest), under `docs/` (§3, §5, §8).
 
 ## 12. Resolved questions
 

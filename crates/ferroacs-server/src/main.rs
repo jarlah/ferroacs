@@ -27,8 +27,11 @@ enum Command {
     Admin(AdminCommand),
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    ferroacs_server::runtime().build()?.block_on(run())
+}
+
+async fn run() -> anyhow::Result<()> {
     let args = Args::parse();
     // Admin subcommands keep stdout for their output (a token can be piped), so they log to
     // stderr.
