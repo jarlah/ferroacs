@@ -1,10 +1,10 @@
-//! The configuration shown in the operator guides (`docs/oidc/`) is accepted by the server.
+//! The configuration shown in the operator guides (`guides/oidc/`) is accepted by the server.
 
 use ferroacs_server::Config;
 
 #[test]
 fn the_configuration_in_the_guides_is_accepted() {
-    let guides = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/oidc");
+    let guides = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guides/oidc");
     let mut providers = Vec::new();
     for guide in std::fs::read_dir(guides).unwrap() {
         let path = guide.unwrap().path();

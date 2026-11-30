@@ -3,14 +3,22 @@ name: CI
 on:
   push:
     branches: [master, main]
+    # Changes to the website and to documentation alone don't need CI. `guides/` is not listed:
+    # the tests load the configuration shown there.
     paths-ignore:
       - "docs/**"
-      - "**.md"
+      - "design/**.md"
+      - "*.md"
+      - "crates/*/README.md"
+      - ".github/*.md"
       - "LICENSE-*"
   pull_request:
     paths-ignore:
       - "docs/**"
-      - "**.md"
+      - "design/**.md"
+      - "*.md"
+      - "crates/*/README.md"
+      - ".github/*.md"
       - "LICENSE-*"
 
 concurrency:

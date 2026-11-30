@@ -629,7 +629,7 @@ Admins can take away what a user already holds, without deleting them:
 
 ## 8. Provider setup
 
-The guides for operators are in [`docs/oidc/`](../docs/oidc/README.md). The points below are the
+The guides for operators are in [`guides/oidc/`](../guides/oidc/README.md). The points below are the
 provider-specific traps the design has to handle.
 
 ### Keycloak
@@ -908,7 +908,7 @@ where access control depends on it.
 
 ### Phase 7: Documentation
 - Provider guides (Keycloak, Entra, Auth0, Okta/Google) and recovery guides (compose, k8s
-  exec/Job with an example manifest), under `docs/` (§3, §5, §8).
+  exec/Job with an example manifest), under `guides/` (§3, §5, §8).
 
 ## 12. Resolved questions
 
