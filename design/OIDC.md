@@ -492,7 +492,7 @@ When `[oidc]` is configured:
 - A token created with an API token expires no later than that token. Otherwise a token could
   keep issuing successors, and outlive its owner's removal at the IdP indefinitely.
 - Tokens that existed before OIDC was switched on are left untouched. Startup logs how many
-  non-expiring tokens exist, and the upgrade docs tell operators to review them.
+  non-expiring tokens exist.
 - Offboarding: remove the user from the IdP (blocks login and refresh) and, for immediate
   effect, **delete** the user in ferroacs. Only deleting cascades to `api_tokens`,
   `ui_sessions` and `permissions`. Demoting does not revoke anything, and with `role_map` set a
@@ -907,9 +907,8 @@ where access control depends on it.
   `user sessions [--revoke-all]` (§4, §6). Works with local-password sessions too.
 
 ### Phase 7: Documentation
-- Provider guides (Keycloak, Entra, Auth0, Okta/Google), recovery guides (compose, k8s exec/Job
-  with an example manifest) and upgrade notes on reviewing old API tokens, under `docs/`
-  (§3, §5, §8).
+- Provider guides (Keycloak, Entra, Auth0, Okta/Google) and recovery guides (compose, k8s
+  exec/Job with an example manifest), under `docs/` (§3, §5, §8).
 
 ## 12. Resolved questions
 

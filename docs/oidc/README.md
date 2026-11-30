@@ -17,8 +17,7 @@ identity provider, and the REST API accepts its access tokens.
 The Keycloak guide has been followed against a real Keycloak. The others are written from the
 vendors' documentation and have not been tried against a live tenant.
 
-Also read [Recovery](recovery.md) **before** you switch over, and [Upgrading](upgrading.md) if you
-run ferroacs already.
+Also read [Recovery](recovery.md) **before** you switch over.
 
 ## Before you start
 
