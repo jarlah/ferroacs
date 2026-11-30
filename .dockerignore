@@ -5,6 +5,7 @@ target
 .github
 docs
 design
+guides
 scripts
 tests
 cliff.toml

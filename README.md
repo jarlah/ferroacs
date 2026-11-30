@@ -233,8 +233,8 @@ unit_type = "HGW-1000"                   # by name
 profile = "default"                      # optional: only this profile
 ```
 
-Setup guides for Keycloak, Entra ID, Auth0, Okta and Google and [recovery](docs/oidc/recovery.md)
-steps are in [`docs/oidc/`](docs/oidc/README.md); all settings are described in
+Setup guides for Keycloak, Entra ID, Auth0, Okta and Google and [recovery](guides/oidc/recovery.md)
+steps are in [`guides/oidc/`](guides/oidc/README.md); all settings are described in
 [`design/OIDC.md`](design/OIDC.md). `just oidc-up` starts the compose stack with a mock identity
 provider.
 
